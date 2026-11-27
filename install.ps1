@@ -20,8 +20,8 @@
 
   The install directory is dedicated to gpulse: the installer writes a
   .gpulse-install marker into it and refuses to replace or remove a directory
-  that is neither absent, empty, marked, nor a plain gpulse unpack (only
-  gpulse.exe, LICENSE, README.md). Drive roots are always refused.
+  that is neither absent, empty, marked, nor a plain gpulse unpack (gpulse.exe,
+  optionally LICENSE and README.md, nothing else). Drive roots are always refused.
 
 .PARAMETER Version
   Release to install: 'latest' (default) or a version such as 0.1.0 / v0.1.0.
@@ -94,9 +94,11 @@ function Invoke-GpulseInstaller {
         return $full.TrimEnd('\', '/')
     }
 
-    # Throws unless $Dir is absent, empty, carries the marker, or holds only the
-    # files of a gpulse archive (installs made before the marker existed).
-    function Assert-GpulseInstallDirOwned([string]$Dir, [string]$AppName, [string]$Marker) {
+    # Throws unless $Dir is absent, empty, carries the marker, or is a plain unpack
+    # of a gpulse archive (installs made before the marker existed): gpulse.exe,
+    # optionally with LICENSE and README.md, nothing else. LICENSE/README.md alone
+    # are not enough: they could be anyone's. $Uninstall picks the refusal wording.
+    function Assert-GpulseInstallDirOwned([string]$Dir, [string]$AppName, [string]$Marker, [bool]$Uninstall) {
         if (-not (Test-Path -LiteralPath $Dir)) { return }
         if (-not (Test-Path -LiteralPath $Dir -PathType Container)) {
             throw "$Dir exists and is not a directory"
@@ -105,8 +107,11 @@ function Invoke-GpulseInstaller {
         if ($names.Count -eq 0 -or $names -contains $Marker) { return }
         $known = @("$AppName.exe", 'LICENSE', 'README.md')
         $other = @($names | Where-Object { $known -notcontains $_ })
-        if ($other.Count -eq 0) { return }
-        $list = ($other | Select-Object -First 5) -join ', '
+        if ($other.Count -eq 0 -and $names -contains "$AppName.exe") { return }
+        $list = if ($other.Count -gt 0) { ($other | Select-Object -First 5) -join ', ' } else { ($names -join ', ') + ", no $AppName.exe" }
+        if ($Uninstall) {
+            throw "$Dir is not a $AppName install directory (it contains: $list). Refusing to remove it; nothing was changed."
+        }
         throw "$Dir is not a $AppName install directory (it contains: $list). Choose an empty or dedicated directory; nothing was changed."
     }
 
@@ -168,7 +173,7 @@ function Invoke-GpulseInstaller {
     $backup = Join-Path $parent (".$AppName-old-" + [Guid]::NewGuid().ToString('N'))
 
     if ($Uninstall) {
-        Assert-GpulseInstallDirOwned $InstallDir $AppName $Marker
+        Assert-GpulseInstallDirOwned $InstallDir $AppName $Marker $true
         Assert-NotRunning
         if (Test-Path -LiteralPath $InstallDir) {
             # Move aside first: fails as a whole (nothing removed) if anything is in use.
@@ -179,8 +184,14 @@ function Invoke-GpulseInstaller {
             }
             $oldExe = Join-Path $backup "$AppName.exe"
             if ((Test-Path -LiteralPath $oldExe -PathType Leaf) -and -not $NoShortcut) {
-                & $oldExe --uninstall-shortcut
-                if ($LASTEXITCODE -ne 0) { Write-Warning "$AppName --uninstall-shortcut exited with $LASTEXITCODE" }
+                # A failure here must not stop the uninstall half-way (backup left
+                # behind, PATH entry kept): warn and carry on.
+                try {
+                    & $oldExe --uninstall-shortcut
+                    if ($LASTEXITCODE -ne 0) { Write-Warning "$AppName --uninstall-shortcut exited with $LASTEXITCODE" }
+                } catch {
+                    Write-Warning "could not run $AppName --uninstall-shortcut: $($_.Exception.Message) Remove the Windows Terminal profile and Start-menu entry manually."
+                }
             }
             Remove-Leftover $backup
         }

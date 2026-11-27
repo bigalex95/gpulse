@@ -24,6 +24,7 @@ REPO="${GPULSE_REPO:-OWNER/gpulse}"
 SUMS=SHA256SUMS.txt
 
 version="${GPULSE_VERSION:-latest}"
+version_from="GPULSE_VERSION"  # names the source of $version in errors
 source_dir=
 prefix="${GPULSE_INSTALL_DIR:-${HOME}/.local/bin}"
 uninstall=0
@@ -45,9 +46,10 @@ main() {
             --version)
                 [ "$#" -ge 2 ] || die "--version needs a value"
                 version="$2"
+                version_from="--version"
                 shift 2
                 ;;
-            --version=*) version="${1#*=}"; shift ;;
+            --version=*) version="${1#*=}"; version_from="--version"; shift ;;
             --source)
                 [ "$#" -ge 2 ] || die "--source needs a directory"
                 source_dir="$2"
@@ -97,7 +99,7 @@ main() {
 
     case "$version" in
         latest) base="https://github.com/$REPO/releases/latest/download" ;;
-        *[!0-9A-Za-z.+-]* | "") die "invalid --version '$version'" ;;
+        *[!0-9A-Za-z.+-]* | "") die "invalid $version_from '$version'" ;;
         v*) base="https://github.com/$REPO/releases/download/$version" ;;
         *) base="https://github.com/$REPO/releases/download/v$version" ;;
     esac
