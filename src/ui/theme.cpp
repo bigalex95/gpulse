@@ -131,6 +131,7 @@ std::optional<Theme> parse_theme(std::string_view text, std::string name,
     t.name = std::move(name);
     bool any_valid = false;
     int line_no = 0;
+    if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);  // UTF-8 BOM
 
     while (!text.empty()) {
         auto nl = text.find('\n');
@@ -186,7 +187,8 @@ std::optional<Theme> parse_theme(std::string_view text, std::string name,
     return t;
 }
 
-std::vector<Theme> load_user_themes(const std::filesystem::path& dir) {
+std::vector<Theme> load_user_themes(const std::filesystem::path& dir,
+                                    std::vector<std::string>* warnings) {
     namespace fs = std::filesystem;
     std::vector<fs::path> files;
     std::error_code ec;
@@ -204,8 +206,13 @@ std::vector<Theme> load_user_themes(const std::filesystem::path& dir) {
         ss << f.rdbuf();
         std::vector<std::string> errors;
         const auto u8 = p.stem().u8string();  // UTF-8, safe for non-ASCII names
-        if (auto t = parse_theme(ss.str(), std::string(u8.begin(), u8.end()), errors))
-            themes.push_back(std::move(*t));
+        std::string name(u8.begin(), u8.end());
+        auto t = parse_theme(ss.str(), name, errors);
+        if (warnings) {
+            warnings->insert(warnings->end(), errors.begin(), errors.end());
+            if (!t) warnings->push_back(name + ": no valid theme keys, skipped");
+        }
+        if (t) themes.push_back(std::move(*t));
     }
     return themes;
 }

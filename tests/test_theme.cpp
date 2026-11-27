@@ -90,3 +90,37 @@ TEST_CASE("load_user_themes reads *.theme files named by stem") {
     CHECK(themes[0].bg == hex("#010203"));
     CHECK(gp::load_user_themes(dir / "missing").empty());
 }
+
+TEST_CASE("parse_theme: unknown key is an error") {
+    std::vector<std::string> errors;
+    auto t = gp::parse_theme("bg = #101010\nbogus = #000000\n", "x", errors);
+    REQUIRE(t.has_value());
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0].find("bogus") != std::string::npos);
+}
+
+TEST_CASE("parse_theme: leading UTF-8 BOM is stripped") {
+    std::vector<std::string> errors;
+    auto t = gp::parse_theme("\xEF\xBB\xBF" "bg = #101010\n", "x", errors);
+    REQUIRE(t.has_value());
+    CHECK(errors.empty());
+    CHECK(t->bg == hex("#101010"));
+}
+
+TEST_CASE("load_user_themes reports warnings and skips files without valid keys") {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / "gpulse_theme_warn_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    std::ofstream(dir / "bad.theme") << "fg = red\n";
+    std::ofstream(dir / "bom.theme", std::ios::binary) << "\xEF\xBB\xBF" "bg = #010203\n";
+    std::vector<std::string> warnings;
+    auto themes = gp::load_user_themes(dir, &warnings);
+    fs::remove_all(dir);
+    REQUIRE(themes.size() == 1);
+    CHECK(themes[0].name == "bom");
+    CHECK(themes[0].bg == hex("#010203"));
+    REQUIRE(warnings.size() == 2);  // invalid color + skipped file
+    CHECK(warnings[0].starts_with("bad:"));
+    CHECK(warnings[1].find("skipped") != std::string::npos);
+}

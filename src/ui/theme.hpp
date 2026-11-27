@@ -35,6 +35,9 @@ std::optional<Theme> parse_theme(std::string_view text, std::string name,
                                  std::vector<std::string>& errors);
 
 // Loads every *.theme file in `dir` (name = file stem). Missing dir -> empty.
-std::vector<Theme> load_user_themes(const std::filesystem::path& dir);
+// If `warnings` is given, it receives every per-file parse error plus a warning
+// for each file skipped because it has no valid key.
+std::vector<Theme> load_user_themes(const std::filesystem::path& dir,
+                                    std::vector<std::string>* warnings = nullptr);
 
 }  // namespace gp
