@@ -70,11 +70,6 @@ struct GaugeRow {
     std::string value;
 };
 
-std::string temp_text(double c, Config::TempUnit u) {
-    if (u == Config::TempUnit::F) return std::to_string(pu::js_round(c * 9 / 5 + 32)) + "°F";
-    return std::to_string(pu::js_round(c)) + "°C";
-}
-
 std::string bottom_label(const GpuSample& g) {
     std::string out;
     if (g.pstate) out = "P" + std::to_string(*g.pstate);
@@ -138,7 +133,7 @@ void draw_gpu(DrawCtx& c, Rect r) {
         gauges.push_back({"VRAM", used / tot, &t.vram, pu::fixed(used, 1) + "/" + pu::fixed(tot, 1) + "G"});
     }
     if (g.temp_c)
-        gauges.push_back({"TEMP", (*g.temp_c - 30) / 60, &t.temp, temp_text(*g.temp_c, c.cfg.temp_unit)});
+        gauges.push_back({"TEMP", (*g.temp_c - 30) / 60, &t.temp, pu::temp_text(*g.temp_c, c.cfg.temp_unit)});
     if (g.power_w) {  // scale: the board's enforced limit when known, else 80 W
         const double scale = g.power_limit_w && *g.power_limit_w > 0 ? *g.power_limit_w : 80.0;
         gauges.push_back({"PWR", *g.power_w / scale, &t.pwr, pu::fixed(*g.power_w, 1) + " W"});

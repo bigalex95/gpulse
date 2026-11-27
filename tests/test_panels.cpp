@@ -362,3 +362,27 @@ TEST_CASE("panels: render dumps (GPULSE_RENDER_DIR)") {
         out << p.text() << '\n';
     }
 }
+
+TEST_CASE("panels: cpu temperature in the cpu title, hidden when absent") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 5);
+    snap.cpu.temp_c = 54;
+    gp::Painter p = render(170, 45, snap, hist);
+    int y = row_of(p, "54°C");
+    REQUIRE(y >= 0);
+    CHECK(p.row_text(y).find("cpu") != std::string::npos);
+
+    gp::Config cfg;
+    cfg.temp_unit = gp::Config::TempUnit::F;
+    p = render(170, 45, snap, hist, cfg);
+    y = row_of(p, "129°F");
+    REQUIRE(y >= 0);
+    CHECK(p.row_text(y).find("cpu") != std::string::npos);
+
+    snap.cpu.temp_c.reset();
+    p = render(170, 45, snap, hist);
+    y = row_of(p, " GHz");  // the cpu title row
+    REQUIRE(y >= 0);
+    CHECK(p.row_text(y).find("°") == std::string::npos);
+}

@@ -6,6 +6,10 @@
 
 #include "core/snapshot.hpp"
 
+#ifdef __linux__
+#include <filesystem>
+#endif
+
 namespace gp {
 
 // Fills the system part of a Snapshot: cpu, mem, disks, net, battery, uptime.
@@ -18,6 +22,13 @@ public:
     virtual ~SystemCollector();
     virtual void sample(Snapshot& snap) = 0;
 };
+
+#ifdef __linux__
+// Linux system collector reading procfs/sysfs under the given roots (tests pass a
+// fixture tree). Missing or unreadable files hide their metrics; never throws.
+std::unique_ptr<SystemCollector> make_linux_system_collector(std::filesystem::path proc_root = "/proc",
+                                                             std::filesystem::path sys_root = "/sys");
+#endif
 
 // Fills Snapshot::gpus every call (discrete first, then integrated) and, when
 // include_procs is true, Snapshot::gpu_procs. Per-process enumeration is the
