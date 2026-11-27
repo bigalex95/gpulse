@@ -1,0 +1,188 @@
+#include <doctest/doctest.h>
+
+#include <climits>
+#include <string>
+#include <vector>
+
+#include "core/color.hpp"
+#include "core/utf8.hpp"
+#include "ui/painter.hpp"
+#include "ui/theme.hpp"
+#include "ui/widgets.hpp"
+
+namespace {
+const gp::Theme& aurora() { return gp::builtin_themes().front(); }
+std::string rep(const char* g, int n) {
+    std::string s;
+    for (int i = 0; i < n; ++i) s += g;
+    return s;
+}
+}  // namespace
+
+TEST_CASE("utf8: glyphs, width, truncate") {
+    CHECK(gp::utf8_width("Привет") == 6);
+    CHECK(gp::utf8_glyphs("aП…").size() == 3);
+    CHECK(gp::utf8_truncate("Привет.exe", 5) == "Прив…");
+    CHECK(gp::utf8_truncate("Привет.exe", 10) == "Привет.exe");
+    CHECK(gp::utf8_truncate("abc", 0) == "");
+    CHECK(gp::utf8_truncate("abcdef", 1) == "…");
+    // stray / truncated bytes count as one glyph each and never crash
+    const std::string bad = std::string("a\xff") + "\xd0";
+    CHECK(gp::utf8_width(bad) == 3);
+    CHECK(gp::utf8_truncate(bad, 2) == "a…");
+}
+
+#ifdef _WIN32
+TEST_CASE("utf8: wide_to_utf8") {
+    CHECK(gp::wide_to_utf8(L"\x041f\x0440\x0438") == "При");
+    CHECK(gp::wide_to_utf8(L"") == "");
+}
+#endif
+
+TEST_CASE("painter: put clips silently and returns glyph count") {
+    gp::Painter p(4, 2);
+    CHECK(p.cols() == 4);
+    CHECK(p.rows() == 2);
+    CHECK(p.put(-2, 0, "ab", {1, 2, 3}) == 2);
+    CHECK(p.row_text(0) == "    ");
+    CHECK(p.put(4, 0, "xyz", {1, 2, 3}) == 3);
+    CHECK(p.put(0, -1, "xyz", {1, 2, 3}) == 3);
+    CHECK(p.put(0, 2, "xyz", {1, 2, 3}) == 3);
+    CHECK(p.put(INT_MIN, INT_MAX, "xyz", {1, 2, 3}) == 3);
+    CHECK(p.text() == "    \n    ");
+    CHECK(p.put(-1, 1, "абвгде", {9, 9, 9}) == 6);
+    CHECK(p.row_text(1) == "бвгд");
+    CHECK(p.at(0, 1).fg == gp::Rgb{9, 9, 9});
+}
+
+TEST_CASE("painter: bg kept unless given") {
+    gp::Painter p(3, 1);
+    p.set_bg(-5, 0, 100, {7, 7, 7});
+    p.put(0, 0, "a", {1, 1, 1});
+    CHECK(p.at(0, 0).bg == gp::Rgb{7, 7, 7});
+    p.put(1, 0, "b", {1, 1, 1}, gp::Rgb{2, 2, 2}, true);
+    CHECK(p.at(1, 0).bg == gp::Rgb{2, 2, 2});
+    CHECK(p.at(1, 0).bold);
+    CHECK(p.at(2, 0).bg == gp::Rgb{7, 7, 7});
+}
+
+TEST_CASE("box: rounded corners and title") {
+    gp::Painter p(10, 4);
+    const auto& t = aurora();
+    gp::draw_box(p, {0, 0, 10, 4}, t.border.cpu, t, "cpu", 1);
+    CHECK(p.at(0, 0).glyph == "╭");
+    CHECK(p.at(9, 0).glyph == "╮");
+    CHECK(p.at(0, 3).glyph == "╰");
+    CHECK(p.at(9, 3).glyph == "╯");
+    CHECK(p.row_text(0).find("cpu") != std::string::npos);
+    CHECK(p.row_text(0) == "╭─┤¹cpu├─╮");
+    CHECK(p.at(1, 1).glyph == " ");
+    CHECK(p.at(9, 1).glyph == "│");
+}
+
+TEST_CASE("box: right and bottom labels only when they fit") {
+    const auto& t = aurora();
+    gp::Painter p(30, 3);
+    gp::draw_box(p, {0, 0, 30, 3}, t.border.cpu, t, "cpu", 1, "R1", "B1");
+    CHECK(p.row_text(0) == "╭─┤¹cpu├" + rep("─", 16) + "┤R1├─╮");
+    CHECK(p.row_text(2) == "╰" + rep("─", 23) + "┤B1├─╯");
+    gp::Painter q(12, 3);
+    gp::draw_box(q, {0, 0, 12, 3}, t.border.cpu, t, "cpu", 1, "toolong", "toolongbottom");
+    CHECK(q.row_text(0) == "╭─┤¹cpu├" + rep("─", 3) + "╮");
+    CHECK(q.row_text(2) == "╰" + rep("─", 10) + "╯");
+}
+
+TEST_CASE("meter: filled cells coloured, rest faint") {
+    gp::Painter p(10, 1);
+    const auto& t = aurora();
+    gp::draw_meter(p, 0, 0, 10, 0.5, t.cpu, t);
+    int lit = 0;
+    for (int i = 0; i < 10; ++i) {
+        CHECK(p.at(i, 0).glyph == "■");
+        if (p.at(i, 0).fg != t.faint) ++lit;
+    }
+    CHECK(lit == 5);
+    CHECK(p.at(0, 0).fg == t.cpu.at(0.05));
+}
+
+TEST_CASE("spark: right aligned levels") {
+    gp::Painter p(5, 1);
+    const auto& t = aurora();
+    const std::vector<double> d{0.0, 0.5, 1.0};
+    gp::draw_spark(p, 0, 0, 5, d, t.cpu);
+    CHECK(p.row_text(0) == "  ▁▅█");
+}
+
+TEST_CASE("graph: braille dots") {
+    const auto& t = aurora();
+    {
+        gp::Painter p(1, 1);
+        const std::vector<double> d{1.0, 0.0};
+        gp::draw_graph(p, {0, 0, 1, 1}, d, t.cpu);
+        CHECK(p.at(0, 0).glyph == "⡇");
+    }
+    {
+        gp::Painter p(1, 1);
+        const std::vector<double> d{1.0, 0.0};
+        gp::draw_graph(p, {0, 0, 1, 1}, d, t.cpu, true);
+        CHECK(p.at(0, 0).glyph == "⡇");
+    }
+    {
+        gp::Painter p(1, 1);
+        const std::vector<double> d{0.25, 0.25};
+        gp::draw_graph(p, {0, 0, 1, 1}, d, t.cpu);
+        CHECK(p.at(0, 0).glyph == "⣀");
+    }
+    {
+        gp::Painter p(1, 2);
+        const std::vector<double> d{0.004, 0.25};
+        gp::draw_graph(p, {0, 0, 1, 2}, d, t.cpu);
+        CHECK(p.at(0, 0).glyph == " ");
+        CHECK(p.at(0, 1).glyph == "⢠");  // right column, 2 of 8 dots
+    }
+}
+
+TEST_CASE("graph: block style") {
+    const auto& t = aurora();
+    gp::Painter p(3, 2);
+    const std::vector<double> d{1.0, 0.25, 0.0};
+    gp::draw_graph(p, {0, 0, 3, 2}, d, t.cpu, false, 1, false);
+    CHECK(p.row_text(0) == "█  ");
+    CHECK(p.row_text(1) == "█▄ ");
+    gp::Painter q(3, 2);
+    gp::draw_graph(q, {0, 0, 3, 2}, d, t.cpu, true, 1, false);
+    CHECK(q.row_text(0) == "█▀ ");
+    CHECK(q.row_text(1) == "█  ");
+}
+
+TEST_CASE("gauge: label, meter, value") {
+    gp::Painter p(20, 1);
+    const auto& t = aurora();
+    gp::draw_gauge(p, 0, 0, 20, "TEMP", 0.5, t.temp, "58C", t);
+    CHECK(p.row_text(0) == "TEMP " + rep("■", 11) + " 58C");
+    CHECK(p.at(19, 0).bold);
+}
+
+TEST_CASE("widgets: oversized and degenerate rects stay inside a 3x2 painter") {
+    const auto& t = aurora();
+    const std::vector<double> d(600, 0.7);
+    const gp::Rect rects[] = {{-5, -5, 50, 40}, {0, 0, 1000, 1000}, {2, 1, 9999, 9999},
+                              {-100, 0, 3, 2},  {0, 0, 0, 0},       {0, 0, -4, -4},
+                              {1, 1, INT_MAX, INT_MAX}, {INT_MIN, INT_MIN, INT_MAX, INT_MAX}};
+    for (const auto& r : rects) {
+        gp::Painter p(3, 2);
+        gp::draw_box(p, r, t.border.cpu, t, "cpu", 1, "right", "bottom");
+        gp::draw_box(p, r, t.border.cpu, t, "cpu", 99);
+        gp::draw_meter(p, r.x, r.y, r.w, 0.5, t.cpu, t);
+        gp::draw_spark(p, r.x, r.y, r.w, d, t.cpu);
+        gp::draw_graph(p, r, d, t.cpu);
+        gp::draw_graph(p, r, d, t.cpu, true);
+        gp::draw_graph(p, r, d, t.cpu, false, 1, false);
+        gp::draw_graph(p, r, d, t.cpu, true, 0, false);
+        gp::draw_gauge(p, r.x, r.y, r.w, "LABEL", 0.5, t.cpu, "100%", t);
+        CHECK(p.cols() == 3);
+        CHECK(p.rows() == 2);
+        CHECK(gp::utf8_width(p.row_text(0)) == 3);
+        CHECK(gp::utf8_width(p.row_text(1)) == 3);
+    }
+}

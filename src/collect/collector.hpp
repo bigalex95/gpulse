@@ -1,0 +1,43 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+
+#include "core/snapshot.hpp"
+
+namespace gp {
+
+// Fills the system part of a Snapshot: cpu, mem, disks, net, battery, uptime.
+// Rate metrics need two samples; create() primes the baseline, so the first
+// sample() taken >= ~100 ms later already has rates.
+class SystemCollector {
+public:
+    // nullptr when the platform has no collector (callers treat it as "no system data").
+    static std::unique_ptr<SystemCollector> create();
+    virtual ~SystemCollector();
+    virtual void sample(Snapshot& snap) = 0;
+};
+
+// Fills Snapshot::gpus every call (discrete first, then integrated) and, when
+// include_procs is true, Snapshot::gpu_procs. Per-process enumeration is the
+// expensive part: callers pass include_procs at most once per 1000 ms and carry
+// gpu_procs over on the other ticks (sample() leaves it untouched then).
+class GpuCollector {
+public:
+    // nullptr when the platform has no GPU collector.
+    static std::unique_ptr<GpuCollector> create();
+    virtual ~GpuCollector();
+    virtual void sample(Snapshot& snap, bool include_procs) = 0;
+};
+
+// Executable file name of a process ("chrome.exe"); "pid <n>" when the process is
+// gone, protected or nameless. Never empty.
+std::string process_name(uint32_t pid);
+
+// Releases pages touched only during collector start-up (PDH/DXGI initialisation)
+// from the process working set; they are faulted back in only if used again.
+// Call once after the collectors are created and have sampled. No-op off Windows.
+void trim_working_set();
+
+}  // namespace gp

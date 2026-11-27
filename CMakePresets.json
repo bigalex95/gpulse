@@ -1,0 +1,38 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "win",
+      "displayName": "Windows (Visual Studio 2022, x64)",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/win",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "unix",
+      "displayName": "Unix (Ninja, Release)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/unix",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "win", "configurePreset": "win", "configuration": "Release" },
+    { "name": "unix", "configurePreset": "unix" }
+  ],
+  "testPresets": [
+    {
+      "name": "win",
+      "configurePreset": "win",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "unix",
+      "configurePreset": "unix",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}
