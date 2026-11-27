@@ -60,7 +60,7 @@ file(GLOB_RECURSE GPULSE_CORE_SOURCES CONFIGURE_DEPENDS
 list(REMOVE_ITEM GPULSE_CORE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp)
 if(NOT WIN32)
     # Windows-only collectors/platform code (files are also #ifdef _WIN32 guarded).
-    list(FILTER GPULSE_CORE_SOURCES EXCLUDE REGEX "/src/(collect|platform)/win/")
+    list(FILTER GPULSE_CORE_SOURCES EXCLUDE REGEX "/src/(collect|platform)/win/|_win\\.cpp$")
 endif()
 
 add_library(gpulse_core STATIC ${GPULSE_CORE_SOURCES})
@@ -71,7 +71,9 @@ target_link_libraries(gpulse_core
     PUBLIC ftxui::screen ftxui::dom ftxui::component
     PRIVATE gpulse_options)
 if(WIN32)
-    target_link_libraries(gpulse_core PUBLIC pdh iphlpapi psapi advapi32)
+    target_link_libraries(gpulse_core PUBLIC pdh iphlpapi psapi advapi32 dxgi)
+else()
+    target_link_libraries(gpulse_core PUBLIC ${CMAKE_DL_LIBS})  # NVML via dlopen
 endif()
 
 # ---------------------------------------------------------------------------

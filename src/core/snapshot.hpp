@@ -43,6 +43,7 @@ struct GpuSample {
     std::optional<double> util;
     std::optional<uint64_t> vram_used, vram_total, shared_used;
     std::optional<double> temp_c, power_w;
+    std::optional<double> power_limit_w;  // enforced board limit (NVML); PWR gauge scale
     std::optional<int> clock_core_mhz, clock_mem_mhz, pstate;
 };
 

@@ -1,0 +1,44 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace gp {
+
+// Portable parsing/aggregation of the Windows PDH GPU counters
+// (\GPU Engine(*), \GPU Process Memory(*), \GPU Adapter Memory(*)).
+
+// "pid_19284_luid_0x00000000_0x0000F8A8_phys_0_eng_0_engtype_3D":
+// luid = high << 32 | low; engtype is the rest of the name (may contain spaces).
+struct EngineInstance {
+    uint32_t pid;
+    uint64_t luid;
+    std::string engtype;
+};
+std::optional<EngineInstance> parse_engine_instance(std::string_view name);
+
+// "[pid_<n>_]luid_0x<high>_0x<low>[_...]" -> (pid or 0, luid).
+std::optional<std::pair<uint32_t, uint64_t>> parse_luid_instance(std::string_view name);
+
+struct AdapterUse {
+    uint64_t luid;
+    double util;  // [0, 1]
+};
+struct ProcUse {
+    uint32_t pid;
+    uint64_t luid;
+    std::string engine;  // busiest engine type
+    double util;         // [0, 1]
+};
+
+// Engine utilisation percentages -> per (pid, luid) and per luid usage. For each
+// group, instances are summed per engtype; util = max over engtypes (/100, clamped
+// to [0, 1]) and engine = that engtype. Both outputs are replaced, sorted by key.
+void aggregate_engines(const std::vector<std::pair<EngineInstance, double>>& in,
+                       std::vector<AdapterUse>& adapters, std::vector<ProcUse>& procs);
+
+}  // namespace gp

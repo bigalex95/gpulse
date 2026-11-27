@@ -123,6 +123,49 @@ TEST_CASE("panels: absent GPU temp/power hide their gauges") {
     CHECK(text.find("VRAM") != std::string::npos);
 }
 
+namespace {
+// Filled cells of the meter right of `label` on its row (fill = non-faint "■").
+std::pair<int, int> meter_fill(const gp::Painter& p, const std::string& label) {
+    const int y = row_of(p, label);
+    if (y < 0) return {-1, -1};
+    for (int x = 0; x + 2 < p.cols(); ++x) {
+        if (p.at(x, y).glyph != std::string(1, label[0]) ||
+            p.at(x + 1, y).glyph != std::string(1, label[1]) ||
+            p.at(x + 2, y).glyph != std::string(1, label[2]))
+            continue;
+        int filled = 0, total = 0;
+        int i = x + 3;
+        while (i < p.cols() && p.at(i, y).glyph == " ") ++i;
+        for (; i < p.cols() && p.at(i, y).glyph == "■"; ++i, ++total)
+            if (!(p.at(i, y).fg == aurora().faint)) ++filled;
+        return {filled, total};
+    }
+    return {-1, -1};
+}
+}  // namespace
+
+TEST_CASE("panels: PWR gauge scales by the GPU power limit when known") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 5);
+    snap.gpus[0].power_w = 40.0;
+
+    snap.gpus[0].power_limit_w.reset();  // fallback scale 80 W -> half
+    auto [f80, t80] = meter_fill(render(170, 45, snap, hist), "PWR");
+    REQUIRE(t80 > 4);
+    CHECK(f80 == doctest::Approx(t80 / 2.0).epsilon(0.1));
+
+    snap.gpus[0].power_limit_w = 40.0;  // at the limit -> full
+    auto [f40, t40] = meter_fill(render(170, 45, snap, hist), "PWR");
+    REQUIRE(t40 > 4);
+    CHECK(f40 == t40);
+
+    snap.gpus[0].power_limit_w = 0.0;  // nonsense limit -> fallback scale
+    auto [f0, t0] = meter_fill(render(170, 45, snap, hist), "PWR");
+    CHECK(f0 == f80);
+    CHECK(t0 == t80);
+}
+
 TEST_CASE("panels: temperature in Fahrenheit") {
     gp::DemoCollector demo(1);
     gp::History hist;

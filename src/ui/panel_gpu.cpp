@@ -138,7 +138,10 @@ void draw_gpu(DrawCtx& c, Rect r) {
     }
     if (g.temp_c)
         gauges.push_back({"TEMP", (*g.temp_c - 30) / 60, &t.temp, temp_text(*g.temp_c, c.cfg.temp_unit)});
-    if (g.power_w) gauges.push_back({"PWR", *g.power_w / 80, &t.pwr, pu::fixed(*g.power_w, 1) + " W"});
+    if (g.power_w) {  // scale: the board's enforced limit when known, else 80 W
+        const double scale = g.power_limit_w && *g.power_limit_w > 0 ? *g.power_limit_w : 80.0;
+        gauges.push_back({"PWR", *g.power_w / scale, &t.pwr, pu::fixed(*g.power_w, 1) + " W"});
+    }
 
     const int n = static_cast<int>(gauges.size());
     const bool two = w >= 54;
