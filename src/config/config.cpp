@@ -119,7 +119,19 @@ public:
             c.theme = std::string(value);
         } else if (key == "gpu") {
             if (value.empty()) return empty(key, d.gpu);
-            c.gpu = std::string(value);
+            // "auto" (any case) or a non-negative adapter index.
+            if (lower(value) == "auto") {
+                c.gpu = "auto";
+                return;
+            }
+            int idx = -1;
+            const auto [p, ec] = std::from_chars(value.data(), value.data() + value.size(), idx);
+            if (ec == std::errc{} && p == value.data() + value.size() && idx >= 0) {
+                c.gpu = std::to_string(idx);
+            } else {
+                c.gpu = d.gpu;
+                warn(key, value, "is not auto or a GPU index", d.gpu);
+            }
         } else if (key == "interval_ms") {
             int_in_range(key, value, 250, 5000, c.interval_ms, d.interval_ms);
         } else if (key == "font_size") {

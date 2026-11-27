@@ -59,7 +59,7 @@ TEST_CASE("parse_config: valid values for every key") {
         "panel_order = procs cpu gpu mem io\r\n"
         "graph_style = block\r\n"
         "temp_unit = f\r\n"
-        "gpu = RTX 3050\r\n"
+        "gpu = 1\r\n"
         "font_size = 12\r\n");
     CHECK(l.warnings.empty());
     CHECK(l.cfg.theme == "nord");
@@ -69,7 +69,7 @@ TEST_CASE("parse_config: valid values for every key") {
                                PanelId::Io});
     CHECK(l.cfg.graph_style == Config::GraphStyle::Block);
     CHECK(l.cfg.temp_unit == Config::TempUnit::F);
-    CHECK(l.cfg.gpu == "RTX 3050");
+    CHECK(l.cfg.gpu == "1");
     CHECK(l.cfg.font_size == 12);
 }
 
@@ -93,6 +93,18 @@ TEST_CASE("parse_config: invalid values fall back with warnings") {
     CHECK(has_warning(l, "temp_unit: k"));
     CHECK(has_warning(l, "interval_ms: fast"));
     CHECK(has_warning(l, "panel_order: cpu cpu"));
+}
+
+TEST_CASE("parse_config: gpu is auto (any case) or a non-negative index") {
+    CHECK(gp::parse_config("gpu = AUTO\n").cfg.gpu == "auto");
+    CHECK(gp::parse_config("gpu = 0\n").cfg.gpu == "0");
+    CHECK(gp::parse_config("gpu = 007\n").cfg.gpu == "7");
+    for (const char* bad : {"foo", "-1", "1x", "RTX 3050", "99999999999"}) {
+        auto l = gp::parse_config(std::string("gpu = ") + bad + "\n");
+        CHECK_MESSAGE(l.cfg.gpu == "auto", bad);
+        REQUIRE_MESSAGE(l.warnings.size() == 1, bad);
+        CHECK(l.warnings[0] == std::string("gpu: ") + bad + " is not auto or a GPU index, using auto");
+    }
 }
 
 TEST_CASE("parse_config: unknown keys are not warnings") {
@@ -138,7 +150,7 @@ TEST_CASE("write_config: non-default config round-trips") {
     c.panel_order = {PanelId::Io, PanelId::Mem, PanelId::Procs, PanelId::Gpu, PanelId::Cpu};
     c.graph_style = Config::GraphStyle::Block;
     c.temp_unit = Config::TempUnit::F;
-    c.gpu = "Radeon 680M";
+    c.gpu = "2";
     c.font_size = 6;
     auto l = gp::parse_config(gp::write_config(c, "theme = nord\n# keep\n"));
     CHECK(l.warnings.empty());

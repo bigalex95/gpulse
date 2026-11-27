@@ -307,6 +307,23 @@ TEST_CASE("panels: config gpu index picks the primary") {
     CHECK(p.row_text(radeon).find("┤²gpu├") != std::string::npos);
 }
 
+TEST_CASE("panels: out-of-range gpu index falls back to the auto choice") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 5);
+    REQUIRE(snap.gpus.size() == 2);
+    std::swap(snap.gpus[0], snap.gpus[1]);  // [0] Radeon 680M (integrated), [1] GeForce
+    REQUIRE(snap.gpus[0].integrated);
+    REQUIRE_FALSE(snap.gpus[1].integrated);
+    gp::Config cfg;
+    cfg.gpu = "7";
+    CHECK(gp::gpu_order(cfg, snap) == std::vector<std::size_t>{1, 0});  // discrete, not 0
+    const gp::Painter p = render(170, 45, snap, hist, cfg);
+    const int geforce = row_of(p, "GeForce RTX 3050");
+    REQUIRE(geforce >= 0);
+    CHECK(p.row_text(geforce).find("┤²gpu├") != std::string::npos);
+}
+
 TEST_CASE("panels: footer shows hidden panels and warnings") {
     gp::DemoCollector demo(1);
     gp::History hist;

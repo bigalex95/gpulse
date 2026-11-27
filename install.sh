@@ -6,7 +6,8 @@
 #   curl -fsSL .../install.sh | sh -s -- --version 0.1.0
 #
 # Usage: install.sh [--version V] [--source DIR] [--prefix DIR] [--uninstall]
-#   --version V    release to install: latest (default) or e.g. 0.1.0 / v0.1.0
+#   --version V    release to install: latest or e.g. 0.1.0 / v0.1.0
+#                  (default: $GPULSE_VERSION or latest)
 #   --source DIR   take the archive and SHA256SUMS.txt (sha256sum format) from
 #                  DIR instead of downloading them from GitHub
 #   --prefix DIR   install directory (default: $GPULSE_INSTALL_DIR or
@@ -22,7 +23,7 @@ APP_NAME=gpulse
 REPO="${GPULSE_REPO:-OWNER/gpulse}"
 SUMS=SHA256SUMS.txt
 
-version=latest
+version="${GPULSE_VERSION:-latest}"
 source_dir=
 prefix="${GPULSE_INSTALL_DIR:-${HOME}/.local/bin}"
 uninstall=0
