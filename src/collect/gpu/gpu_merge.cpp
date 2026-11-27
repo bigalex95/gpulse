@@ -111,6 +111,10 @@ bool guess_integrated(GpuVendor vendor, uint64_t dedicated_bytes) {
     return dedicated_bytes < kGiB && vendor != GpuVendor::Nvidia;
 }
 
+bool resolve_integrated(std::optional<bool> dxcore_is_integrated, GpuVendor vendor, uint64_t dedicated_bytes) {
+    return dxcore_is_integrated ? *dxcore_is_integrated : guess_integrated(vendor, dedicated_bytes);
+}
+
 GpuVendor vendor_from_pci(uint16_t vendor_id) {
     switch (vendor_id) {
         case 0x10DE: return GpuVendor::Nvidia;

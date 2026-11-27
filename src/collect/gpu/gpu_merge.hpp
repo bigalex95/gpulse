@@ -62,6 +62,11 @@ bool nvml_active(uint64_t adapter_dedicated, double adapter_util, bool proc_dedi
 // Integrated-GPU heuristic: less than 1 GiB of dedicated memory and not NVIDIA.
 bool guess_integrated(GpuVendor vendor, uint64_t dedicated_bytes);
 
+// Integrated flag of a Windows adapter: the OS answer (DXCore IsIntegrated, matched
+// by LUID) when there is one, else guess_integrated. The heuristic alone misses
+// integrated GPUs with a large UMA carve-out (Radeon 680M reporting 2-4 GiB).
+bool resolve_integrated(std::optional<bool> dxcore_is_integrated, GpuVendor vendor, uint64_t dedicated_bytes);
+
 // PCI vendor id -> vendor (0x10DE NVIDIA, 0x1002/0x1022 AMD, 0x8086 Intel, 0x106B Apple).
 GpuVendor vendor_from_pci(uint16_t vendor_id);
 

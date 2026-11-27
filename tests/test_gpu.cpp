@@ -135,6 +135,16 @@ TEST_CASE("gpu: guess_integrated") {
     CHECK(!gp::guess_integrated(gp::GpuVendor::Amd, 1024 * kMiB));  // exactly 1 GiB: discrete
 }
 
+TEST_CASE("gpu: resolve_integrated prefers the DXCore flag") {
+    constexpr uint64_t kMiB = 1024ull * 1024;
+    // UMA carve-out: a 680M reporting 4 GiB "dedicated" is still integrated.
+    CHECK(gp::resolve_integrated(true, gp::GpuVendor::Amd, 4096 * kMiB));
+    CHECK(!gp::resolve_integrated(false, gp::GpuVendor::Amd, 256 * kMiB));
+    // No DXCore answer (pre-2004 Windows, property unsupported): heuristic.
+    CHECK(gp::resolve_integrated(std::nullopt, gp::GpuVendor::Amd, 256 * kMiB));
+    CHECK(!gp::resolve_integrated(std::nullopt, gp::GpuVendor::Nvidia, 256 * kMiB));
+}
+
 TEST_CASE("gpu: vendor_from_pci") {
     CHECK(gp::vendor_from_pci(0x10DE) == gp::GpuVendor::Nvidia);
     CHECK(gp::vendor_from_pci(0x1002) == gp::GpuVendor::Amd);
@@ -428,6 +438,34 @@ TEST_CASE("windows gpu collector smoke") {
         const double without = std::chrono::duration<double, std::milli>(Clock::now() - t0).count() / kN;
         std::printf("sample(s, true): %.2f ms/call | sample(s, false): %.2f ms/call\n", with_procs, without);
     }
+}
+
+// Owner's laptop (RTX 3050 Laptop + Radeon 680M): DXCore marks the 680M integrated
+// whatever UMA carve-out it reports, and the discrete RTX is listed first. Other
+// machines lack one of the two adapters and skip.
+TEST_CASE("windows gpu collector: integrated flag on RTX 3050 + Radeon 680M") {
+    auto c = gp::GpuCollector::create();
+    REQUIRE(c != nullptr);
+    gp::Snapshot s;
+    c->sample(s, false);
+    if (no_hardware_gpu(s)) return;
+    const auto find = [&](const char* needle) -> int {
+        for (std::size_t i = 0; i < s.gpus.size(); ++i)
+            if (s.gpus[i].name.find(needle) != std::string::npos) return static_cast<int>(i);
+        return -1;
+    };
+    const int radeon = find("680M");
+    const int rtx = find("RTX 3050");
+    if (radeon < 0 || rtx < 0) {
+        MESSAGE("not the RTX 3050 + Radeon 680M machine: skipped");
+        return;
+    }
+    CHECK(s.gpus[static_cast<std::size_t>(radeon)].integrated);
+    CHECK(!s.gpus[static_cast<std::size_t>(rtx)].integrated);
+    CHECK(rtx == 0);
+    if (env_set("GPULSE_PRINT_SAMPLE"))
+        for (std::size_t i = 0; i < s.gpus.size(); ++i)
+            std::printf("[%zu] %s integrated=%d\n", i, s.gpus[i].name.c_str(), s.gpus[i].integrated ? 1 : 0);
 }
 
 TEST_CASE("windows gpu collector without NVML (GPULSE_NO_NVML=1)") {
