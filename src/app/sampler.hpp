@@ -19,13 +19,18 @@ namespace gp {
 // over (the working Snapshot is kept between samples and sources only reset the
 // fields they own). on_new is called on the sampler thread after each publish.
 // A throwing Source does not stop the thread: the message is kept in last_error()
-// and the previous working snapshot is published unchanged.
+// and the working snapshot is still published as the Source left it (fields it
+// updated before throwing are new, the rest carry over from the previous sample).
 class Sampler {
 public:
     using Source = std::function<void(Snapshot&, bool include_procs)>;
 
     Sampler(Source source, std::chrono::milliseconds interval, std::function<void()> on_new);
-    ~Sampler();  // stops and joins; returns promptly even mid-wait
+    // Stops and joins. Waits between samples are interrupted at once; a Source
+    // call already running is not, so the bound is the longest single blocking
+    // step of the Source (a Source can shorten it with stop_requested() and
+    // sleep_for() between steps).
+    ~Sampler();
     Sampler(const Sampler&) = delete;
     Sampler& operator=(const Sampler&) = delete;
 
@@ -37,6 +42,13 @@ public:
     std::shared_ptr<const Snapshot> wait_first(std::chrono::milliseconds timeout) const;
     // Message of the most recent Source exception; empty when none was thrown.
     std::string last_error() const;
+
+    // For use inside a Source: true once the Sampler running it is being destroyed.
+    // Always false when called outside a sampler thread.
+    static bool stop_requested();
+    // For use inside a Source: sleeps up to `d`, returning early (false) when the
+    // Sampler is being destroyed. Outside a sampler thread: a plain sleep, true.
+    static bool sleep_for(std::chrono::milliseconds d);
 
     static constexpr std::chrono::milliseconds kProcPeriod{1000};
 

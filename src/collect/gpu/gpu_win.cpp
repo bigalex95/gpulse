@@ -167,8 +167,8 @@ public:
 
         std::map<uint64_t, uint64_t> ded, shr;
         if (mem_q_.collect()) {
-            sum_by_luid(mem_q_.array("ded"), ded);
-            sum_by_luid(mem_q_.array("shr"), shr);
+            if (mem_q_.array("ded", buf_a_)) sum_by_luid(buf_a_, ded);
+            if (mem_q_.array("shr", buf_b_)) sum_by_luid(buf_b_, shr);
         }
         // NVML gate (see nvml_gate): an NVIDIA adapter is active when PDH shows
         // dedicated memory in use, or the last engine enumeration showed utilisation
@@ -253,7 +253,8 @@ private:
         engine_active_.clear();
         if (!proc_q_.collect()) return;
 
-        const PdhArray eng = proc_q_.array("eng");
+        proc_q_.array("eng", buf_a_);
+        const PdhArray& eng = buf_a_;
         std::vector<std::pair<EngineInstance, double>> parsed;
         parsed.reserve(eng.size());
         for (const auto& [inst, v] : eng)
@@ -270,7 +271,8 @@ private:
         }
 
         std::map<std::pair<uint32_t, uint64_t>, uint64_t> vram;
-        for (const auto& [inst, v] : proc_q_.array("pmem"))
+        proc_q_.array("pmem", buf_b_);
+        for (const auto& [inst, v] : buf_b_)
             if (auto k = parse_luid_instance(wide_to_utf8(inst)); k && v >= 0) {
                 vram[*k] += static_cast<uint64_t>(v);
                 // A process counts as activity only with dedicated memory (or util,
@@ -314,6 +316,7 @@ private:
     bool nvml_tried_ = false;
     PdhQuery mem_q_;   // adapter memory, every tick
     PdhQuery proc_q_;  // engines + process memory, only on include_procs ticks
+    PdhArray buf_a_, buf_b_;  // reused PDH array results (no per-sample reallocation)
     bool util_valid_ = false;
     std::unordered_map<uint64_t, double> adapter_util_;   // last PDH aggregate per luid
     std::unordered_map<uint32_t, std::string> names_;      // pid -> name, last enumeration

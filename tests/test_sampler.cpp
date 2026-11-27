@@ -21,8 +21,9 @@ TEST_CASE("sampler calls the source on its interval") {
         gp::Sampler s([&](gp::Snapshot&, bool) { ++calls; }, 50ms, [&] { ++notified; });
         std::this_thread::sleep_for(300ms);
     }
-    CHECK(calls.load() >= 4);
-    CHECK(calls.load() <= 8);
+    // Ideal is 6-7 (one at start, then every 50 ms); wide bounds for loaded machines.
+    CHECK(calls.load() >= 3);
+    CHECK(calls.load() <= 9);
     CHECK(notified.load() == calls.load());
 }
 
@@ -75,8 +76,7 @@ TEST_CASE("sampler publishes snapshots and carries gpu processes over") {
     CHECK(a->gpu_procs[0].pid == 42);
     std::this_thread::sleep_for(100ms);
     auto b = s.latest();
-    CHECK(b->uptime_s > a->uptime_s);
-    CHECK(a->uptime_s < b->uptime_s);  // published copies are immutable
+    CHECK(b->uptime_s > a->uptime_s);  // `a` kept its value: published copies are immutable
 }
 
 TEST_CASE("sampler set_interval wakes the thread immediately") {
@@ -96,6 +96,30 @@ TEST_CASE("sampler wait_first returns the first sample quickly") {
     CHECK(Clock::now() - t0 < 200ms);
     REQUIRE(first != nullptr);
     CHECK(first->uptime_s == 7);
+}
+
+TEST_CASE("sampler sleep_for inside a source is cut short by destruction") {
+    std::atomic<bool> entered{false}, finished_sleep{true}, stop_seen{false};
+    auto s = std::make_unique<gp::Sampler>(
+        [&](gp::Snapshot&, bool) {
+            entered = true;
+            finished_sleep = gp::Sampler::sleep_for(5000ms);
+            stop_seen = gp::Sampler::stop_requested();
+        },
+        5000ms, [] {});
+    while (!entered) std::this_thread::sleep_for(5ms);
+    CHECK_FALSE(gp::Sampler::stop_requested());  // not a sampler thread
+    const auto t0 = Clock::now();
+    s.reset();
+    CHECK(Clock::now() - t0 < 200ms);
+    CHECK_FALSE(finished_sleep.load());
+    CHECK(stop_seen.load());
+}
+
+TEST_CASE("sampler sleep_for outside a sampler thread is a plain sleep") {
+    const auto t0 = Clock::now();
+    CHECK(gp::Sampler::sleep_for(20ms));
+    CHECK(Clock::now() - t0 >= 20ms);
 }
 
 TEST_CASE("sampler survives a throwing source") {

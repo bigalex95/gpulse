@@ -1,3 +1,4 @@
+#include <chrono>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -47,17 +48,29 @@ gp::Sampler::Source make_source(const gp::CliOptions& cli) {
     // process costs ~1 s, which must not delay the first frame.
     struct Real {
         bool created = false;
+        bool trim_pending = false;
         std::unique_ptr<gp::SystemCollector> sys;
         std::unique_ptr<gp::GpuCollector> gpu;
     };
     return [st = std::make_shared<Real>()](gp::Snapshot& snap, bool include_procs) {
         if (!st->created) {
             st->created = true;
-            st->sys = gp::SystemCollector::create();
+            // Quitting during start-up waits for at most one of these steps.
+            st->sys = gp::SystemCollector::create();  // ~1 s: first PDH query in the process
+            if (gp::Sampler::stop_requested()) return;
             st->gpu = gp::GpuCollector::create();
+            // create() primes the delta counters; sampling right away would give
+            // CPU/disk/net rates over a ~20 ms window. 250 ms makes the first
+            // sample (which goes into History) a real one.
+            if (!gp::Sampler::sleep_for(std::chrono::milliseconds(250))) return;
+            st->trim_pending = true;
         }
         if (st->sys) st->sys->sample(snap);
         if (st->gpu) st->gpu->sample(snap, include_procs);
+        if (st->trim_pending) {  // start-up pages (PDH/DXGI init) are not needed again
+            st->trim_pending = false;
+            gp::trim_working_set();
+        }
     };
 }
 
@@ -94,6 +107,9 @@ int main(int argc, char** argv) {
     gp::Config cfg = load.cfg;
     gp::apply_overrides(cli, cfg, themes, warnings);
 
+    // Demo samples instantly: wait for it so the first frame has data. Real
+    // collectors need ~1 s to start: draw at once, data follows.
+    const auto first_wait = std::chrono::milliseconds(cli.demo ? 100 : 0);
     return gp::run_app(cfg, cfg_path, make_source(cli), std::move(themes), std::move(warnings),
-                       on_disk);
+                       on_disk, first_wait);
 }

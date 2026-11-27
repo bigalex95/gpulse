@@ -6,6 +6,27 @@
 
 namespace gp {
 
+namespace {
+thread_local Sampler* t_current = nullptr;  // Sampler whose thread this is
+}  // namespace
+
+bool Sampler::stop_requested() {
+    Sampler* s = t_current;
+    if (!s) return false;
+    std::lock_guard lk(s->m_);
+    return s->stopping_;
+}
+
+bool Sampler::sleep_for(std::chrono::milliseconds d) {
+    Sampler* s = t_current;
+    if (!s) {
+        std::this_thread::sleep_for(d);
+        return true;
+    }
+    std::unique_lock lk(s->m_);
+    return !s->cv_.wait_for(lk, d, [s] { return s->stopping_; });
+}
+
 Sampler::Sampler(Source source, std::chrono::milliseconds interval, std::function<void()> on_new)
     : source_(std::move(source)),
       on_new_(std::move(on_new)),
@@ -50,6 +71,7 @@ void Sampler::run() {
     using Clock = std::chrono::steady_clock;
     Snapshot work;  // kept across samples: gpu_procs carries over between enumerations
     std::optional<Clock::time_point> last_enum;
+    t_current = this;
     std::unique_lock lk(m_);
     while (!stopping_) {
         lk.unlock();

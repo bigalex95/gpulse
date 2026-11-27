@@ -35,4 +35,9 @@ public:
 // gone, protected or nameless. Never empty.
 std::string process_name(uint32_t pid);
 
+// Releases pages touched only during collector start-up (PDH/DXGI initialisation)
+// from the process working set; they are faulted back in only if used again.
+// Call once after the collectors are created and have sampled. No-op off Windows.
+void trim_working_set();
+
 }  // namespace gp

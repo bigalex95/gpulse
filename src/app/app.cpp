@@ -99,7 +99,7 @@ private:
 
 int run_app(Config cfg, std::filesystem::path cfg_path, Sampler::Source source,
             std::vector<Theme> themes, std::vector<std::string> warnings,
-            std::optional<Config> on_disk) {
+            std::optional<Config> on_disk, std::chrono::milliseconds first_wait) {
     Config disk = on_disk.value_or(cfg);
     const ftxui::Event tick = ftxui::Event::Special("gpulse-tick");
     if (themes.empty()) themes = builtin_themes();
@@ -138,10 +138,10 @@ int run_app(Config cfg, std::filesystem::path cfg_path, Sampler::Source source,
             ui.warnings.insert(ui.warnings.begin(), "sampler: " + err);
         }
     };
-    // The sampler takes its first sample as soon as it starts; wait briefly for it so
-    // a fast source (demo) is on the first frame. A slow first sample (real
-    // collectors open PDH, ~1 s) arrives through the tick event instead.
-    take(sampler.wait_first(std::chrono::milliseconds(100)));
+    // The sampler takes its first sample as soon as it starts; wait up to first_wait
+    // for it so a fast source (demo) is on the first frame. A slow one (real
+    // collectors: PDH init) is passed 0 and arrives through the tick event instead.
+    take(sampler.wait_first(first_wait));
 
     auto renderer = ftxui::Renderer([&] {
         const Theme& th = theme_of();

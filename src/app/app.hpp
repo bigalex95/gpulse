@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -22,9 +23,12 @@ namespace gp {
 // themes; `warnings` go to the footer. `on_disk` is the Config as loaded from the
 // file (before CLI overrides and fallbacks; nullopt -> cfg): a save writes it plus
 // only the settings changed in-app. Ctrl+C ends the loop normally. Returns the
-// process exit code; the sampler thread is joined before returning.
+// process exit code; the sampler thread is joined before returning. Before the
+// first frame it waits up to `first_wait` for the first sample (0: draw at once,
+// empty until the first sample arrives).
 int run_app(Config cfg, std::filesystem::path cfg_path, Sampler::Source source,
             std::vector<Theme> themes = {}, std::vector<std::string> warnings = {},
-            std::optional<Config> on_disk = {});
+            std::optional<Config> on_disk = {},
+            std::chrono::milliseconds first_wait = std::chrono::milliseconds(100));
 
 }  // namespace gp

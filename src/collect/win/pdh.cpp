@@ -55,28 +55,44 @@ std::optional<double> PdhQuery::value(std::string_view key) const {
     return v.doubleValue;
 }
 
-std::vector<std::pair<std::wstring, double>> PdhQuery::array(std::string_view key) const {
-    std::vector<std::pair<std::wstring, double>> out;
-    auto* c = find(key);
-    if (!c) return out;
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        DWORD bytes = static_cast<DWORD>(buf_.size());
-        DWORD count = 0;
-        auto* items = buf_.empty() ? nullptr : reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buf_.data());
-        const PDH_STATUS st = PdhGetFormattedCounterArrayW(static_cast<PDH_HCOUNTER>(c), kFmt, &bytes,
-                                                           &count, items);
-        if (st == static_cast<PDH_STATUS>(PDH_MORE_DATA)) {
-            buf_.resize(bytes);
-            continue;
-        }
-        if (st != ERROR_SUCCESS) return out;
-        out.reserve(count);
-        for (DWORD i = 0; i < count; ++i)
-            if (valid(items[i].FmtValue.CStatus))
-                out.emplace_back(items[i].szName, items[i].FmtValue.doubleValue);
-        return out;
-    }
+PdhQuery::Array PdhQuery::array(std::string_view key) const {
+    Array out;
+    array(key, out);
     return out;
+}
+
+bool PdhQuery::array(std::string_view key, Array& out) const {
+    std::size_t n = 0;  // elements of `out` filled so far (reused, not reallocated)
+    bool ok = false;
+    if (auto* c = find(key)) {
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            DWORD bytes = static_cast<DWORD>(buf_.size());
+            DWORD count = 0;
+            auto* items =
+                buf_.empty() ? nullptr : reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buf_.data());
+            const PDH_STATUS st = PdhGetFormattedCounterArrayW(static_cast<PDH_HCOUNTER>(c), kFmt,
+                                                               &bytes, &count, items);
+            if (st == static_cast<PDH_STATUS>(PDH_MORE_DATA)) {
+                if (bytes > buf_.size()) buf_.resize(bytes);  // grows only, never shrinks
+                continue;
+            }
+            if (st != ERROR_SUCCESS) break;
+            ok = true;
+            for (DWORD i = 0; i < count; ++i) {
+                if (!valid(items[i].FmtValue.CStatus)) continue;
+                if (n < out.size()) {
+                    out[n].first.assign(items[i].szName);
+                    out[n].second = items[i].FmtValue.doubleValue;
+                } else {
+                    out.emplace_back(items[i].szName, items[i].FmtValue.doubleValue);
+                }
+                ++n;
+            }
+            break;
+        }
+    }
+    out.resize(n);
+    return ok;
 }
 
 }  // namespace gp

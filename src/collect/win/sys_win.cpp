@@ -141,6 +141,21 @@ IfPick pick_interface(uint64_t preferred_luid) {
     return best;
 }
 
+// Fresh counters of a known interface (GetIfEntry2); not found when it is gone
+// or no longer up. The alias is carried over from `prev` (same interface).
+IfPick read_interface(const IfPick& prev) {
+    IfPick r;
+    MIB_IF_ROW2 row{};
+    row.InterfaceLuid.Value = prev.luid;
+    if (GetIfEntry2(&row) != NO_ERROR || row.OperStatus != IfOperStatusUp) return r;
+    r.found = true;
+    r.luid = prev.luid;
+    r.in = row.InOctets;
+    r.out = row.OutOctets;
+    r.alias = prev.alias;
+    return r;
+}
+
 class WinSystemCollector final : public SystemCollector {
 public:
     WinSystemCollector() {
@@ -165,6 +180,8 @@ public:
         refresh_route(now);
         net_prev_ = pick_interface(route_luid_);
         net_prev_t_ = now;
+        pick_valid_ = true;
+        pick_time_ = now;
     }
 
     void sample(Snapshot& snap) override {
@@ -279,13 +296,12 @@ private:
         mem.commit_limit = commit_limit;
     }
 
-    void sample_disks(std::vector<DiskSample>& disks) {
-        PdhArray reads, writes;  // empty when the PDH collect failed: rates stay hidden
-        if (pdh_ok_) {
-            reads = pdh_.array("disk_r");
-            writes = pdh_.array("disk_w");
-        }
-
+    // Fixed drives and their used/total space, re-queried at most every 10 s.
+    void refresh_drives(Clock::time_point now) {
+        if (drives_valid_ && now - drives_time_ < kAdapterRefresh) return;
+        drives_valid_ = true;
+        drives_time_ = now;
+        drives_.clear();
         wchar_t drives[256];
         const DWORD n = GetLogicalDriveStringsW(static_cast<DWORD>(std::size(drives)), drives);
         if (n == 0 || n >= std::size(drives)) return;
@@ -298,8 +314,21 @@ private:
             s.name = std::string(1, static_cast<char>(letter)) + ":";
             s.total = total.QuadPart;
             s.used = total.QuadPart - std::min(free_total.QuadPart, total.QuadPart);
-            s.read_bps = drive_value(reads, letter);
-            s.write_bps = drive_value(writes, letter);
+            drives_.push_back({letter, std::move(s)});
+        }
+    }
+
+    // Space from the 10 s drive cache; read/write rates from PDH every sample.
+    void sample_disks(std::vector<DiskSample>& disks) {
+        refresh_drives(Clock::now());
+        // Empty when the PDH collect failed: rates stay hidden.
+        if (!pdh_ok_ || !pdh_.array("disk_r", reads_)) reads_.clear();
+        if (!pdh_ok_ || !pdh_.array("disk_w", writes_)) writes_.clear();
+        disks.reserve(drives_.size());
+        for (const auto& [letter, cached] : drives_) {
+            DiskSample s = cached;
+            s.read_bps = drive_value(reads_, letter);
+            s.write_bps = drive_value(writes_, letter);
             disks.push_back(std::move(s));
         }
     }
@@ -347,10 +376,19 @@ private:
         route_luid_ = route_luid();
     }
 
+    // Full interface scan (GetIfTable2) at most every 10 s, or when the cached
+    // primary interface can no longer be read; GetIfEntry2 on it otherwise.
     void sample_net(std::optional<NetSample>& net) {
         const auto now = Clock::now();
-        refresh_route(now);
-        const IfPick cur = pick_interface(route_luid_);
+        const bool due = !pick_valid_ || now - pick_time_ >= kAdapterRefresh;
+        IfPick cur;
+        if (!due && net_prev_.found) cur = read_interface(net_prev_);
+        if (due || (net_prev_.found && !cur.found)) {
+            refresh_route(now);
+            cur = pick_interface(route_luid_);
+            pick_valid_ = true;
+            pick_time_ = now;
+        }
         if (cur.found) {
             NetSample s;
             s.iface = cur.alias;
@@ -387,8 +425,15 @@ private:
     std::vector<double> cores_;
     double total_ = 0;
 
+    PdhArray reads_, writes_;  // reused PDH disk rate arrays
+    bool drives_valid_ = false;
+    Clock::time_point drives_time_;
+    std::vector<std::pair<wchar_t, DiskSample>> drives_;  // (letter, space), 10 s cache
+
     IfPick net_prev_;
     Clock::time_point net_prev_t_;
+    bool pick_valid_ = false;
+    Clock::time_point pick_time_;
     bool route_valid_ = false;
     uint64_t route_luid_ = 0;
     Clock::time_point route_time_;
@@ -403,6 +448,10 @@ private:
 
 std::unique_ptr<SystemCollector> SystemCollector::create() {
     return std::make_unique<WinSystemCollector>();
+}
+
+void trim_working_set() {
+    SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
 }
 
 }  // namespace gp
