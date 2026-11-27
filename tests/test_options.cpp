@@ -82,6 +82,34 @@ TEST_CASE("options overlay: tiny terminals do not crash") {
     CHECK(p.text().find("panel procs") != std::string::npos);
 }
 
+TEST_CASE("options overlay: narrow box keeps its right border") {
+    for (int w = 6; w <= 40; ++w) {
+        CAPTURE(w);
+        const gp::Painter p = render_options(w, 20, gp::kOptGraph);
+        const int bh = gp::kOptRowCount + 4, by = (20 - bh) / 2;
+        for (int y = by + 1; y < by + bh - 1; ++y) {
+            CAPTURE(y);
+            CHECK(p.at(w - 1, y).glyph == "│");
+        }
+    }
+}
+
+TEST_CASE("options: gpu row names the adapter when known") {
+    gp::DemoCollector demo(1);
+    const gp::Snapshot snap = demo.sample();  // [0] GeForce RTX 3050 Laptop, [1] Radeon 680M
+    gp::Config cfg;
+    cfg.gpu = "1";
+    CHECK(gp::option_lines(cfg, &snap)[gp::kOptGpu].value == "1 · Radeon 680M");
+    cfg.gpu = "auto";
+    CHECK(gp::option_lines(cfg, &snap)[gp::kOptGpu].value == "auto · GeForce RTX 3050 Laptop");
+    cfg.gpu = "7";  // out of range: no name to show
+    CHECK(gp::option_lines(cfg, &snap)[gp::kOptGpu].value == "7");
+    CHECK(gp::option_lines(cfg)[gp::kOptGpu].value == "7");
+    const gp::Snapshot none;
+    cfg.gpu = "auto";
+    CHECK(gp::option_lines(cfg, &none)[gp::kOptGpu].value == "auto");
+}
+
 TEST_CASE("cli: flags") {
     auto o = gp::parse_cli({"--demo", "game", "--theme", "nord", "--interval", "500",
                             "--config", "x.conf"});
