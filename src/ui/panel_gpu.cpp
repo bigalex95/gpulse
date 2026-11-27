@@ -13,7 +13,13 @@ namespace gp {
 std::vector<std::size_t> gpu_order(const Config& cfg, const Snapshot& snap) {
     const std::size_t n = snap.gpus.size();
     std::size_t primary = 0;
-    if (!cfg.gpu.empty() && cfg.gpu != "auto") {
+    if (cfg.gpu.empty() || cfg.gpu == "auto") {  // first discrete GPU, else the first one
+        for (std::size_t i = 0; i < n; ++i)
+            if (!snap.gpus[i].integrated) {
+                primary = i;
+                break;
+            }
+    } else {
         std::size_t idx = 0;
         const char* b = cfg.gpu.data();
         const char* e = b + cfg.gpu.size();

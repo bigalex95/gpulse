@@ -158,12 +158,44 @@ TEST_CASE("panels: procs sorted by util desc") {
 TEST_CASE("panels: selected proc is clamped to the list") {
     gp::DemoCollector demo(1);
     gp::History hist;
-    const gp::Snapshot snap = feed(demo, hist, 20);
+    gp::Snapshot snap = feed(demo, hist, 20);
+    snap.gpu_procs = {
+        {1, "a.exe", 0, "3D", 0.50, std::nullopt},
+        {2, "b.exe", 0, "3D", 0.40, std::nullopt},
+        {3, "c.exe", 1, "3D", 0.30, std::nullopt},
+    };
     gp::UiState ui;
     ui.selected_proc = 999;
     render(170, 45, snap, hist, {}, &ui);
-    CHECK(ui.selected_proc >= 0);
-    CHECK(ui.selected_proc < 999);
+    CHECK(ui.selected_proc == 2);
+    ui.selected_proc = -5;
+    render(170, 45, snap, hist, {}, &ui);
+    CHECK(ui.selected_proc == 0);
+}
+
+TEST_CASE("panels: auto gpu prefers the discrete GPU") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 5);
+    std::swap(snap.gpus[0], snap.gpus[1]);  // iGPU first, dGPU second
+    for (auto& p : snap.gpu_procs) p.gpu_index = 1 - p.gpu_index;
+    const gp::Painter p = render(170, 45, snap, hist);
+    const int title = row_of(p, "┤²gpu├");
+    REQUIRE(title >= 0);
+    CHECK(p.row_text(title).find("GeForce RTX 3050 Laptop") != std::string::npos);
+    CHECK(row_of(p, "Radeon 680M · iGPU") > title);
+    CHECK(row_of(p, "iGPU ■") > title);
+}
+
+TEST_CASE("panels: disk with unknown size is hidden") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 5);
+    snap.disks.push_back({"E:", 0, 0, std::nullopt, std::nullopt});
+    const std::string text = render(170, 45, snap, hist).text();
+    CHECK(text.find("E:") == std::string::npos);
+    CHECK(text.find("0/0G") == std::string::npos);
+    CHECK(text.find("C:") != std::string::npos);
 }
 
 TEST_CASE("panels: non-ASCII process name at 80x44 stays valid UTF-8") {

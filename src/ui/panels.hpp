@@ -40,7 +40,8 @@ void draw_procs(DrawCtx& c, Rect r);
 void draw_header(DrawCtx& c);  // row 0
 void draw_footer(DrawCtx& c);  // last row
 
-// GPU indices with the primary first: Config::gpu "auto" -> 0, a numeric index in
+// GPU indices with the primary first: Config::gpu "auto" -> the first non-integrated
+// GPU (index 0 when all are integrated), a numeric index in
 // range -> that GPU; the rest keep their order. Empty when there is no GPU.
 std::vector<std::size_t> gpu_order(const Config& cfg, const Snapshot& snap);
 

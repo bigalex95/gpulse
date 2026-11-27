@@ -9,7 +9,7 @@ namespace gp {
 
 namespace {
 
-constexpr double kMinScale = 0.01 * 1024 * 1024;  // mockup's .01 MB floor
+constexpr double kMinScale = 0.01 * 1e6 / 8;  // mockup's .01 Mbps floor, in bytes/s
 
 double recent_max(const std::vector<double>& d, int n) {
     double m = kMinScale;
@@ -33,7 +33,8 @@ void draw_io(DrawCtx& c, Rect r) {
     const int end = y + h;
     for (const DiskSample& d : c.snap.disks) {
         if (yy >= end) break;
-        const double v = d.total ? static_cast<double>(d.used) / static_cast<double>(d.total) : 0;
+        if (d.total == 0) continue;  // no size known: hide the disk rather than show 0/0G
+        const double v = static_cast<double>(d.used) / static_cast<double>(d.total);
         const std::string val = std::to_string(pu::js_round(v * 100)) + "% " +
                                 std::to_string(pu::js_round(pu::gib(static_cast<double>(d.used)))) +
                                 "/" +
