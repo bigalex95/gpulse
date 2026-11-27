@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "collect/demo.hpp"
@@ -430,6 +431,48 @@ TEST_CASE("panels: disk labels use the last mount path component") {
     p = render(120, 32, snap, hist);
     CHECK(row_of(p, "a-very-… ") >= 0);  // capped at 8 glyphs (utf8_truncate ellipsis)
     CHECK(row_of(p, "a-very-l") < 0);
+}
+
+namespace {
+// First column >= from on row y where the cells spell `ascii`, -1 when none.
+int col_of(const gp::Painter& p, int y, const std::string& ascii, int from = 0) {
+    for (int x = from; x + static_cast<int>(ascii.size()) <= p.cols(); ++x) {
+        bool ok = true;
+        for (std::size_t i = 0; ok && i < ascii.size(); ++i) ok = p.at(x + static_cast<int>(i), y).glyph == std::string(1, ascii[i]);
+        if (ok) return x;
+    }
+    return -1;
+}
+// First column >= from on row y holding glyph `g`, -1 when none.
+int glyph_col(const gp::Painter& p, int y, const std::string& g, int from) {
+    for (int x = from; x < p.cols(); ++x)
+        if (p.at(x, y).glyph == g) return x;
+    return -1;
+}
+}  // namespace
+
+TEST_CASE("panels: disk read/write sub-row aligns with the label column") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 5);
+    // {label, label column width}: the column fits the longest label + 1, min 4.
+    for (const auto& [name, label, label_w] :
+         {std::tuple{"C:", "C:", 4}, std::tuple{"/mnt/backup", "backup", 7}}) {
+        gp::DiskSample d = disk(name, 30, 300);
+        d.read_bps = 1e6;
+        d.write_bps = 2e6;
+        snap.disks = {d};
+        const gp::Painter p = render(170, 60, snap, hist);
+        const int gauge = row_of(p, "30/300G");
+        REQUIRE_MESSAGE(gauge >= 0, name);
+        const int lx = col_of(p, gauge, std::string(label) + " ");
+        REQUIRE_MESSAGE(lx >= 0, name);
+        const int sub = gauge + 1;
+        CHECK_MESSAGE(glyph_col(p, sub, "▼", lx) == lx + label_w, name);  // under the gauge start
+        CHECK_MESSAGE(col_of(p, sub, "read ", lx) == lx + label_w + 2, name);
+        CHECK_MESSAGE(glyph_col(p, sub, "▲", lx) == lx + label_w + 17, name);
+        CHECK_MESSAGE(col_of(p, sub, "write ", lx) == lx + label_w + 19, name);
+    }
 }
 
 TEST_CASE("panels: windows drive labels keep the 4-cell column") {

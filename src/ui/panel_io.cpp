@@ -62,13 +62,16 @@ void draw_io(DrawCtx& c, Rect r) {
                                 "G";
         draw_gauge(c.p, x, yy++, w, disk_label(d.name), v, t.disk, val, t, label_w);
         if (h >= 8 && yy < end && (d.read_bps || d.write_bps)) {
+            // Starts under the gauge (x + label_w); read takes 17 cells: arrow, gap,
+            // 14-cell text, gap.
+            const int sx = x + label_w;
             if (d.read_bps) {
-                c.p.put(x + 4, yy, "▼", t.net.at(0));
-                c.p.put(x + 6, yy, pu::pad_end("read " + fmt_rate_bytes(*d.read_bps), 14), t.fg);
+                c.p.put(sx, yy, "▼", t.net.at(0));
+                c.p.put(sx + 2, yy, pu::pad_end("read " + fmt_rate_bytes(*d.read_bps), 14), t.fg);
             }
             if (d.write_bps) {
-                c.p.put(x + 21, yy, "▲", t.net_up.at(0));
-                c.p.put(x + 23, yy, "write " + fmt_rate_bytes(*d.write_bps), t.fg);
+                c.p.put(sx + 17, yy, "▲", t.net_up.at(0));
+                c.p.put(sx + 19, yy, "write " + fmt_rate_bytes(*d.write_bps), t.fg);
             }
             ++yy;
         }
