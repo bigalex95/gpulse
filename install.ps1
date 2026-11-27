@@ -12,7 +12,16 @@
   is running from -InstallDir. Runs on Windows PowerShell 5.1 and PowerShell 7,
   also when piped to Invoke-Expression.
 
-  The GitHub repository is taken from $env:GPULSE_REPO (default OWNER/gpulse).
+  Environment (useful with `irm ... | iex`, where parameters cannot be passed;
+  explicit parameters win):
+    GPULSE_REPO         GitHub repository (default OWNER/gpulse)
+    GPULSE_VERSION      default for -Version
+    GPULSE_INSTALL_DIR  default for -InstallDir
+
+  The install directory is dedicated to gpulse: the installer writes a
+  .gpulse-install marker into it and refuses to replace or remove a directory
+  that is neither absent, empty, marked, nor a plain gpulse unpack (only
+  gpulse.exe, LICENSE, README.md). Drive roots are always refused.
 
 .PARAMETER Version
   Release to install: 'latest' (default) or a version such as 0.1.0 / v0.1.0.
@@ -43,9 +52,9 @@
   ./install.ps1 -Source dist -InstallDir $env:TEMP\gpulse-test -NoShortcut -NoPath
 #>
 param(
-    [string]$Version = 'latest',
+    [string]$Version = $(if ($env:GPULSE_VERSION) { $env:GPULSE_VERSION } else { 'latest' }),
     [string]$Source,
-    [string]$InstallDir = "$env:LOCALAPPDATA\Programs\gpulse",
+    [string]$InstallDir = $(if ($env:GPULSE_INSTALL_DIR) { $env:GPULSE_INSTALL_DIR } else { "$env:LOCALAPPDATA\Programs\gpulse" }),
     [switch]$Uninstall,
     [switch]$NoShortcut,
     [switch]$NoPath
@@ -70,17 +79,63 @@ function Invoke-GpulseInstaller {
     $Asset = "$AppName-windows-x64.zip"
     $SumsName = 'SHA256SUMS.txt'
 
+    $Marker = ".$AppName-install"
+
+    # Returns the full install path; refuses empty paths and drive/share roots.
+    # Stray quotes are dropped: `-File x.ps1 -InstallDir "C:\a b\"` arrives as C:\a b".
+    function Resolve-GpulseInstallDir([string]$Path) {
+        if (-not $Path -or -not $Path.Trim().Trim('"')) { throw 'the install directory is empty' }
+        $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path.Trim().Trim('"'))
+        $full = [IO.Path]::GetFullPath($full)
+        $root = [IO.Path]::GetPathRoot($full)
+        if (-not $root -or $full.TrimEnd('\', '/') -ieq $root.TrimEnd('\', '/')) {
+            throw "refusing to use a drive or share root as the install directory: $full"
+        }
+        return $full.TrimEnd('\', '/')
+    }
+
+    # Throws unless $Dir is absent, empty, carries the marker, or holds only the
+    # files of a gpulse archive (installs made before the marker existed).
+    function Assert-GpulseInstallDirOwned([string]$Dir, [string]$AppName, [string]$Marker) {
+        if (-not (Test-Path -LiteralPath $Dir)) { return }
+        if (-not (Test-Path -LiteralPath $Dir -PathType Container)) {
+            throw "$Dir exists and is not a directory"
+        }
+        $names = @(Get-ChildItem -LiteralPath $Dir -Force | ForEach-Object { $_.Name })
+        if ($names.Count -eq 0 -or $names -contains $Marker) { return }
+        $known = @("$AppName.exe", 'LICENSE', 'README.md')
+        $other = @($names | Where-Object { $known -notcontains $_ })
+        if ($other.Count -eq 0) { return }
+        $list = ($other | Select-Object -First 5) -join ', '
+        throw "$Dir is not a $AppName install directory (it contains: $list). Choose an empty or dedicated directory; nothing was changed."
+    }
+
     # Defaults again here in case a host evaluates the script without its param block.
-    if (-not $Version) { $Version = 'latest' }
-    if (-not $InstallDir) { $InstallDir = "$env:LOCALAPPDATA\Programs\$AppName" }
-    $InstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir).TrimEnd('\')
+    if (-not $Version) { $Version = if ($env:GPULSE_VERSION) { $env:GPULSE_VERSION } else { 'latest' } }
+    if (-not $InstallDir) {
+        $InstallDir = if ($env:GPULSE_INSTALL_DIR) { $env:GPULSE_INSTALL_DIR } else { "$env:LOCALAPPDATA\Programs\$AppName" }
+    }
+    $InstallDir = Resolve-GpulseInstallDir $InstallDir
     $exe = Join-Path $InstallDir "$AppName.exe"
 
     function Assert-NotRunning {
-        $running = @(Get-Process -Name $AppName -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -and ($_.Path -ieq $exe) })
+        $target = [IO.Path]::GetFullPath($exe)
+        $running = @(Get-Process -Name $AppName -ErrorAction SilentlyContinue | Where-Object {
+                $p = $null
+                try { $p = $_.Path } catch { }
+                $p -and ([IO.Path]::GetFullPath($p) -ieq $target)
+            })
         if ($running.Count -gt 0) {
             throw "$AppName is running from $InstallDir (PID $($running[0].Id)). Close it and run the installer again."
+        }
+    }
+
+    function Remove-Leftover([string]$Dir) {
+        if (-not (Test-Path -LiteralPath $Dir)) { return }
+        try {
+            Remove-Item -LiteralPath $Dir -Recurse -Force
+        } catch {
+            Write-Warning "could not remove ${Dir}: $($_.Exception.Message) Delete it manually."
         }
     }
 
@@ -109,14 +164,25 @@ function Invoke-GpulseInstaller {
         [Environment]::SetEnvironmentVariable('GPULSE_INSTALLER_REFRESH', $null, 'User')
     }
 
+    $parent = Split-Path -Parent $InstallDir
+    $backup = Join-Path $parent (".$AppName-old-" + [Guid]::NewGuid().ToString('N'))
+
     if ($Uninstall) {
+        Assert-GpulseInstallDirOwned $InstallDir $AppName $Marker
         Assert-NotRunning
-        if ((Test-Path -LiteralPath $exe -PathType Leaf) -and -not $NoShortcut) {
-            & $exe --uninstall-shortcut
-            if ($LASTEXITCODE -ne 0) { Write-Warning "$AppName --uninstall-shortcut exited with $LASTEXITCODE" }
-        }
         if (Test-Path -LiteralPath $InstallDir) {
-            Remove-Item -LiteralPath $InstallDir -Recurse -Force
+            # Move aside first: fails as a whole (nothing removed) if anything is in use.
+            try {
+                [IO.Directory]::Move($InstallDir, $backup)
+            } catch {
+                throw "cannot remove ${InstallDir}: $($_.Exception.Message) Close programs using it and try again. Nothing was changed."
+            }
+            $oldExe = Join-Path $backup "$AppName.exe"
+            if ((Test-Path -LiteralPath $oldExe -PathType Leaf) -and -not $NoShortcut) {
+                & $oldExe --uninstall-shortcut
+                if ($LASTEXITCODE -ne 0) { Write-Warning "$AppName --uninstall-shortcut exited with $LASTEXITCODE" }
+            }
+            Remove-Leftover $backup
         }
         if (-not $NoPath) {
             $entries = Get-UserPathEntries
@@ -134,13 +200,12 @@ function Invoke-GpulseInstaller {
         throw "invalid -Version '$Version' (expected 'latest' or e.g. 0.1.0)"
     }
 
+    Assert-GpulseInstallDirOwned $InstallDir $AppName $Marker
     Assert-NotRunning
 
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("$AppName-install-" + [Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($tmp)
-    $parent = Split-Path -Parent $InstallDir
     $stage = Join-Path $parent (".$AppName-new-" + [Guid]::NewGuid().ToString('N'))
-    $backup = Join-Path $parent (".$AppName-old-" + [Guid]::NewGuid().ToString('N'))
     try {
         $zip = Join-Path $tmp $Asset
         $sums = Join-Path $tmp $SumsName
@@ -186,9 +251,12 @@ function Invoke-GpulseInstaller {
         if (-not (Test-Path -LiteralPath (Join-Path $stage "$AppName.exe") -PathType Leaf)) {
             throw "$Asset does not contain $AppName.exe"
         }
+        Set-Content -LiteralPath (Join-Path $stage $Marker) -Encoding ascii `
+            -Value "$AppName install directory, managed by install.ps1. Removed by install.ps1 -Uninstall."
 
         # Swap directories: the old install is moved aside and restored on failure,
         # so the install dir is never left half-written.
+        Assert-GpulseInstallDirOwned $InstallDir $AppName $Marker
         Assert-NotRunning
         $hadOld = Test-Path -LiteralPath $InstallDir
         if ($hadOld) {
@@ -201,14 +269,21 @@ function Invoke-GpulseInstaller {
         try {
             [IO.Directory]::Move($stage, $InstallDir)
         } catch {
-            if ($hadOld) { [IO.Directory]::Move($backup, $InstallDir) }
-            throw "cannot create ${InstallDir}: $($_.Exception.Message) Nothing was changed."
+            $moveError = $_.Exception.Message
+            if ($hadOld) {
+                try {
+                    [IO.Directory]::Move($backup, $InstallDir)
+                } catch {
+                    throw "cannot create ${InstallDir}: $moveError Restoring the previous install also failed ($($_.Exception.Message)); it is kept at $backup."
+                }
+            }
+            throw "cannot create ${InstallDir}: $moveError Nothing was changed."
         }
-        if ($hadOld) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue }
+        if ($hadOld) { Remove-Leftover $backup }
         Write-Host "installed $exe"
     } finally {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
-        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+        Remove-Leftover $stage
     }
 
     if (-not $NoPath) {

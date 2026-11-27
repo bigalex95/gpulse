@@ -137,6 +137,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Ninja
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
         run: brew install ninja
 
       - name: Cache dependencies

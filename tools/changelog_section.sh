@@ -19,6 +19,7 @@ if [ ! -f "$changelog" ]; then
     exit 1
 fi
 
+status=0
 awk -v ver="$version" '
     BEGIN { head = "## [" ver "]"; found = 0; inside = 0; n = 0 }
     {
@@ -41,7 +42,7 @@ awk -v ver="$version" '
     }
 ' "$changelog" || status=$?
 
-case "${status:-0}" in
+case "$status" in
     0) ;;
     3)
         echo "error: section for version $version in $changelog is empty" >&2

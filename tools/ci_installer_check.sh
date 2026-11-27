@@ -51,6 +51,10 @@ if sh install.sh --source dist --prefix "$prefix"; then
     exit 1
 fi
 check_version
+if [ -e "$prefix/.$APP_NAME.tmp" ]; then
+    echo "::error::$prefix/.$APP_NAME.tmp left behind by the failed install"
+    exit 1
+fi
 cp "$work/good" dist/SHA256SUMS.txt
 
 echo "-- uninstall"

@@ -33,7 +33,7 @@ $zip = Join-Path $outDir "$AppName-windows-x64.zip"
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("$AppName-pkg-" + [System.Guid]::NewGuid().ToString('N'))
 [void][System.IO.Directory]::CreateDirectory($stage)
 try {
-    # Copy first: the executable may be in use, which Compress-Archive cannot read.
+    # Copy first: the executable may be in use (locked) while packaging.
     Copy-Item -LiteralPath $Exe -Destination (Join-Path $stage "$AppName.exe")
     foreach ($name in @('LICENSE', 'README.md')) {
         $src = Join-Path $root $name

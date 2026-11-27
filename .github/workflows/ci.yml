@@ -72,6 +72,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "install failed ($LASTEXITCODE)" }
           Assert-Version
           if ((Test-InUserPath) -ne 1) { throw "install dir not in the user PATH" }
+          if (-not (Test-Path -LiteralPath (Join-Path $dir ".$env:APP_NAME-install"))) { throw "install marker missing" }
+          $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\$env:APP_NAME.lnk"
+          $fragment = Join-Path $env:LOCALAPPDATA "Microsoft\Windows Terminal\Fragments\$env:APP_NAME\$env:APP_NAME.json"
+          if (-not (Test-Path -LiteralPath $lnk)) { throw "Start-menu shortcut missing: $lnk" }
+          Write-Host "WT fragment present: $(Test-Path -LiteralPath $fragment)"
+
+          # A shared directory (holding other files) is refused and left untouched.
+          $shared = Join-Path $env:RUNNER_TEMP 'shared-dir'
+          New-Item -ItemType Directory -Path $shared -Force | Out-Null
+          Set-Content -LiteralPath (Join-Path $shared 'keep.txt') -Value 'keep'
+          pwsh -NoProfile -File ./install.ps1 -Source dist -InstallDir $shared -NoShortcut -NoPath
+          if ($LASTEXITCODE -eq 0) { throw "install into a shared directory succeeded" }
+          pwsh -NoProfile -File ./install.ps1 -Uninstall -InstallDir $shared -NoShortcut -NoPath
+          if ($LASTEXITCODE -eq 0) { throw "uninstall of a shared directory succeeded" }
+          if (@(Get-ChildItem -LiteralPath $shared -Force).Count -ne 1) { throw "shared directory was modified" }
 
           # Upgrade with Windows PowerShell 5.1; the PATH entry must not be duplicated.
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./install.ps1 -Source dist -InstallDir "$dir\"
@@ -108,6 +123,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "uninstall failed ($LASTEXITCODE)" }
           if (Test-Path -LiteralPath $exe) { throw "$exe still present" }
           if ((Test-InUserPath) -ne 0) { throw "user PATH entry not removed" }
+          if (Test-Path -LiteralPath $lnk) { throw "Start-menu shortcut not removed: $lnk" }
+          if (Test-Path -LiteralPath $fragment) { throw "WT fragment not removed: $fragment" }
           Write-Host "installer checks passed"
           exit 0
 
