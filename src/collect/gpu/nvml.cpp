@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <type_traits>
+#include <utility>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -157,7 +158,17 @@ std::unique_ptr<Nvml> Nvml::load() {
     return n;
 }
 
+std::unique_ptr<Nvml> Nvml::fake(Fake f) {
+    std::unique_ptr<Nvml> n(new Nvml);
+    n->fake_ = std::make_unique<Fake>(std::move(f));
+    return n;
+}
+
 Nvml::~Nvml() {
+    if (fake_) {
+        if (fake_->on_shutdown) fake_->on_shutdown();
+        return;
+    }
     if (api_ && api_->shutdown) api_->shutdown();
     close_library(lib_);
 }
@@ -200,6 +211,7 @@ Nvml::Device Nvml::fill(void* handle) {
 
 std::vector<Nvml::Device> Nvml::devices() {
     std::vector<Device> out;
+    if (fake_) return out;
     unsigned int n = 0;
     if (api_->count(&n) != kNvmlSuccess) return out;
     out.reserve(n);
@@ -222,12 +234,14 @@ bool pci_handle(nvmlReturn_t (*fn)(const char*, nvmlDevice_t*), std::string_view
 }  // namespace
 
 std::optional<Nvml::Device> Nvml::device_by_pci(std::string_view bus_id) {
+    if (fake_) return fake_->device ? fake_->device(bus_id) : std::nullopt;
     nvmlDevice_t h = nullptr;
     if (!pci_handle(api_->handle_by_pci, bus_id, h)) return std::nullopt;
     return fill(h);
 }
 
 std::vector<Nvml::Proc> Nvml::processes(std::size_t device_index) {
+    if (fake_) return {};
     nvmlDevice_t h = nullptr;
     if (device_index > 0xFFFFFFFFu || api_->handle(static_cast<unsigned int>(device_index), &h) != kNvmlSuccess)
         return {};
@@ -235,6 +249,7 @@ std::vector<Nvml::Proc> Nvml::processes(std::size_t device_index) {
 }
 
 std::vector<Nvml::Proc> Nvml::processes_by_pci(std::string_view bus_id) {
+    if (fake_) return {};
     nvmlDevice_t h = nullptr;
     if (!pci_handle(api_->handle_by_pci, bus_id, h)) return {};
     return processes_of(h);

@@ -8,8 +8,10 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "collect/collector.hpp"
@@ -59,12 +61,40 @@ void write_amd_apu(const SysFixture& f, const std::string& card = "card1") {
     f.write("class/drm/" + card + "-eDP-1/status", "connected\n");  // connector: not a card
 }
 
-void write_nvidia(const SysFixture& f, const std::string& runtime_status, const std::string& card = "card0") {
+void write_nvidia(const SysFixture& f, const std::string& runtime_status, const std::string& card = "card0",
+                  const std::string& control = "auto") {
     const std::string d = "class/drm/" + card + "/device/";
     f.write(d + "vendor", "0x10de\n");
     f.write(d + "device", "0x25a2\n");
     f.write(d + "uevent", "DRIVER=nvidia\nPCI_SLOT_NAME=0000:01:00.0\n");
     f.write(d + "power/runtime_status", runtime_status + "\n");
+    f.write(d + "power/control", control + "\n");
+}
+
+// amdgpu dGPU: mem_info_vram_vendor present (discrete), runtime PM `control`.
+void write_amd_dgpu(const SysFixture& f, uint64_t vram, const std::string& control,
+                    const std::string& card = "card0") {
+    const std::string d = "class/drm/" + card + "/device/";
+    f.write(d + "vendor", "0x1002\n");
+    f.write(d + "device", "0x73bf\n");
+    f.write(d + "uevent", "DRIVER=amdgpu\nPCI_SLOT_NAME=0000:03:00.0\n");
+    f.write(d + "mem_info_vram_total", std::to_string(vram) + "\n");
+    f.write(d + "mem_info_vram_vendor", "samsung\n");
+    f.write(d + "power/runtime_status", "active\n");
+    if (!control.empty()) f.write(d + "power/control", control + "\n");
+    f.write(d + "gpu_busy_percent", "0\n");
+}
+
+// Fake NVML device with the given utilisation, valid memory.
+gp::Nvml::Device fake_device(double util) {
+    gp::Nvml::Device d;
+    d.name = "NVIDIA GeForce RTX 3050 Laptop GPU";
+    d.util = util;
+    d.util_valid = true;
+    d.mem_used = 100 * 1024 * 1024;
+    d.mem_total = 4096ull * 1024 * 1024;
+    d.mem_valid = true;
+    return d;
 }
 
 }  // namespace
@@ -104,6 +134,7 @@ TEST_CASE("linux gpu collector: power1_average preferred, missing files hidden")
     f.write(d + "device", "0x73bf\n");
     f.write(d + "uevent", "PCI_SLOT_NAME=0000:03:00.0\n");
     f.write(d + "mem_info_vram_total", std::to_string(16384 * kMiB) + "\n");
+    f.write(d + "mem_info_vram_vendor", "hynix\n");
     f.write(d + "hwmon/hwmon2/power1_average", "200000000\n");
     f.write(d + "hwmon/hwmon2/power1_input", "1000000\n");
     auto c = gp::make_linux_gpu_collector(f.root, [] { return std::unique_ptr<gp::Nvml>(); });
@@ -166,12 +197,7 @@ TEST_CASE("linux gpu collector: NVML loaded lazily, once, when a card is allowed
 TEST_CASE("linux gpu collector: idle AMD dGPU probed every 30 s, busy one every tick") {
     SysFixture f;
     const std::string d = "class/drm/card0/device/";
-    f.write(d + "vendor", "0x1002\n");
-    f.write(d + "device", "0x73bf\n");
-    f.write(d + "uevent", "PCI_SLOT_NAME=0000:03:00.0\n");
-    f.write(d + "mem_info_vram_total", std::to_string(16384 * kMiB) + "\n");
-    f.write(d + "power/runtime_status", "active\n");
-    f.write(d + "gpu_busy_percent", "0\n");
+    write_amd_dgpu(f, 16384 * kMiB, "auto");
     double t = 0;
     auto c = gp::make_linux_gpu_collector(
         f.root, [] { return std::unique_ptr<gp::Nvml>(); }, [&] { return t; });
@@ -202,6 +228,154 @@ TEST_CASE("linux gpu collector: idle AMD dGPU probed every 30 s, busy one every 
     CHECK(!polled());  // hold over, next probe at 90
     t = 90;
     CHECK(polled());
+}
+
+TEST_CASE("linux gpu collector: AMD dGPU with runtime PM off polled every tick") {
+    for (const std::string control : {"on", ""}) {  // "on" or no power/control file
+        SysFixture f;
+        write_amd_dgpu(f, 8192 * kMiB, control);
+        double t = 0;
+        auto c = gp::make_linux_gpu_collector(
+            f.root, [] { return std::unique_ptr<gp::Nvml>(); }, [&] { return t; });
+        gp::Snapshot s;
+        for (t = 0; t < 40; t += 1) {
+            c->sample(s, false);
+            REQUIRE(s.gpus.size() == 1);
+            CHECK(!s.gpus[0].integrated);
+            CHECK(s.gpus[0].util.has_value());
+        }
+    }
+}
+
+TEST_CASE("linux gpu collector: amdgpu APU with a large carve-out is integrated") {
+    SysFixture f;
+    write_amd_apu(f, "card1");  // no mem_info_vram_vendor: the kernel hides it on APUs
+    const std::string d = "class/drm/card1/device/";
+    f.write(d + "mem_info_vram_total", std::to_string(2048 * kMiB) + "\n");
+    f.write(d + "power/runtime_status", "active\n");
+    f.write(d + "power/control", "auto\n");
+    f.write(d + "gpu_busy_percent", "0\n");
+    double t = 0;
+    auto c = gp::make_linux_gpu_collector(
+        f.root, [] { return std::unique_ptr<gp::Nvml>(); }, [&] { return t; });
+    gp::Snapshot s;
+    for (t = 0; t < 10; t += 1) {  // integrated: every tick, never the 30 s dGPU probe
+        c->sample(s, false);
+        REQUIRE(s.gpus.size() == 1);
+        const auto& g = s.gpus[0];
+        CHECK(g.integrated);
+        CHECK(g.util.has_value());
+        REQUIRE(g.vram_total.has_value());
+        CHECK(*g.vram_total == 2048 * kMiB);
+        REQUIRE(g.shared_used.has_value());  // GTT read for integrated GPUs
+        CHECK(*g.shared_used == 2048 * kMiB);
+    }
+}
+
+TEST_CASE("linux gpu collector: amdgpu with mem_info_vram_vendor is discrete, listed first") {
+    SysFixture f;
+    write_amd_apu(f, "card0");                // APU on the lower card number
+    write_amd_dgpu(f, 512 * kMiB, "auto", "card1");  // small VRAM, but vram_vendor says discrete
+    auto c = gp::make_linux_gpu_collector(f.root, [] { return std::unique_ptr<gp::Nvml>(); });
+    gp::Snapshot s;
+    c->sample(s, false);
+    REQUIRE(s.gpus.size() == 2);
+    CHECK(!s.gpus[0].integrated);
+    CHECK(!s.gpus[0].shared_used.has_value());
+    CHECK(s.gpus[1].integrated);
+}
+
+TEST_CASE("linux gpu collector: NVML shut down when per-tick polling stops, re-initialised lazily") {
+    SysFixture f;
+    write_nvidia(f, "active");
+    int loads = 0, shutdowns = 0, queries = 0;
+    double util = 0.0;
+    double t = 0;
+    auto c = gp::make_linux_gpu_collector(
+        f.root,
+        [&] {
+            ++loads;
+            gp::Nvml::Fake fk;
+            fk.device = [&](std::string_view) {
+                ++queries;
+                return std::optional<gp::Nvml::Device>(fake_device(util));
+            };
+            fk.on_shutdown = [&] { ++shutdowns; };
+            return gp::Nvml::fake(std::move(fk));
+        },
+        [&] { return t; });
+    gp::Snapshot s;
+    auto sample = [&] {
+        c->sample(s, true);
+        REQUIRE(s.gpus.size() == 1);
+        return s.gpus[0].util.has_value();
+    };
+
+    CHECK(sample());  // t = 0: probe initialises NVML
+    CHECK(loads == 1);
+    CHECK(shutdowns == 0);
+    CHECK(s.gpus[0].name == "NVIDIA GeForce RTX 3050 Laptop GPU");
+    t = 1;
+    CHECK(!sample());  // idle: probe over -> nvmlShutdown
+    CHECK(shutdowns == 1);
+    for (t = 2; t < 30; t += 1) CHECK(!sample());
+    CHECK(loads == 1);
+    CHECK(shutdowns == 1);
+    CHECK(queries == 1);
+    CHECK(s.gpus[0].name == "NVIDIA GeForce RTX 3050 Laptop GPU");  // name kept while released
+
+    t = 30;
+    CHECK(sample());  // next probe re-initialises
+    CHECK(loads == 2);
+    t = 31;
+    CHECK(!sample());
+    CHECK(shutdowns == 2);
+
+    util = 0.5;  // busy: kept through the activity hold
+    t = 60;
+    CHECK(sample());
+    CHECK(loads == 3);
+    util = 0.0;
+    for (t = 61; t < 65; t += 1) CHECK(sample());
+    CHECK(loads == 3);
+    CHECK(shutdowns == 2);
+    t = 65;
+    CHECK(!sample());  // 5 s after the last active poll (60): hold expired
+    CHECK(shutdowns == 3);
+
+    write_nvidia(f, "suspended");
+    const int q = queries;
+    for (t = 90; t < 130; t += 1) CHECK(!sample());
+    CHECK(queries == q);  // no NVML call while suspended
+    CHECK(loads == 3);
+    CHECK(shutdowns == 3);
+}
+
+TEST_CASE("linux gpu collector: NVML kept for an NVIDIA card with runtime PM off") {
+    SysFixture f;
+    write_nvidia(f, "active", "card0", "on");
+    int loads = 0, shutdowns = 0;
+    double t = 0;
+    auto c = gp::make_linux_gpu_collector(
+        f.root,
+        [&] {
+            ++loads;
+            gp::Nvml::Fake fk;
+            fk.device = [](std::string_view) { return std::optional<gp::Nvml::Device>(fake_device(0.0)); };
+            fk.on_shutdown = [&] { ++shutdowns; };
+            return gp::Nvml::fake(std::move(fk));
+        },
+        [&] { return t; });
+    gp::Snapshot s;
+    for (t = 0; t < 40; t += 1) {
+        c->sample(s, false);
+        REQUIRE(s.gpus.size() == 1);
+        CHECK(s.gpus[0].util.has_value());
+    }
+    CHECK(loads == 1);
+    CHECK(shutdowns == 0);
+    c.reset();
+    CHECK(shutdowns == 1);
 }
 
 TEST_CASE("linux gpu collector: integrated GPU polled every tick") {

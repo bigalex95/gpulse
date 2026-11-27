@@ -62,10 +62,12 @@ bool nvml_active(uint64_t adapter_dedicated, double adapter_util, bool proc_dedi
 // Integrated-GPU heuristic: less than 1 GiB of dedicated memory and not NVIDIA.
 bool guess_integrated(GpuVendor vendor, uint64_t dedicated_bytes);
 
-// Integrated flag of a Windows adapter: the OS answer (DXCore IsIntegrated, matched
-// by LUID) when there is one, else guess_integrated. The heuristic alone misses
-// integrated GPUs with a large UMA carve-out (Radeon 680M reporting 2-4 GiB).
-bool resolve_integrated(std::optional<bool> dxcore_is_integrated, GpuVendor vendor, uint64_t dedicated_bytes);
+// Integrated flag of a GPU: the OS answer when there is one, else guess_integrated.
+// The heuristic alone misses integrated GPUs with a large UMA carve-out (Radeon
+// 680M reporting 2-4 GiB). OS answers: Windows, DXCore IsIntegrated matched by
+// LUID; Linux amdgpu, whether sysfs mem_info_vram_vendor exists (the kernel hides
+// it when the VRAM vendor is unknown, as on APUs: absent -> integrated).
+bool resolve_integrated(std::optional<bool> os_is_integrated, GpuVendor vendor, uint64_t dedicated_bytes);
 
 // PCI vendor id -> vendor (0x10DE NVIDIA, 0x1002/0x1022 AMD, 0x8086 Intel, 0x106B Apple).
 GpuVendor vendor_from_pci(uint16_t vendor_id);
@@ -90,15 +92,18 @@ void apply_accel_stats(GpuSample& g, std::optional<int64_t> util_pct, std::optio
 // wake a runtime-suspended dGPU. Missing file ("") or "unsupported" -> true.
 bool linux_nvml_allowed(std::string_view runtime_status);
 
-// May a discrete Linux GPU be polled (NVML or amdgpu sysfs) this tick? Polling an
-// awake dGPU every second keeps resetting its runtime-PM autosuspend timer, so (as
+// May a discrete Linux GPU be polled (NVML or amdgpu sysfs) this tick? Suspended/
+// suspending -> false. A card whose sysfs power/control is not "auto" (missing, or
+// "on": runtime PM disabled) can never runtime-suspend -> true every tick. For an
+// "auto" card, polling every second keeps resetting its autosuspend timer, so (as
 // the Windows NVML gate) it is polled every tick only while the last poll showed
 // activity within hold_s (the caller sets last_active_s = now after an active poll:
 // util >= kNvmlActiveUtil or a process holding VRAM); otherwise one probe every
 // probe_s, leaving an idle card >= probe_s - hold_s without queries to suspend.
-// Suspended/suspending -> false. Updates last_probe_s when it grants a probe.
-bool linux_dgpu_poll(std::string_view runtime_status, double now_s, std::optional<double>& last_active_s,
-                     std::optional<double>& last_probe_s, double hold_s = 5.0, double probe_s = 30.0);
+// Updates last_probe_s when it grants a probe.
+bool linux_dgpu_poll(std::string_view runtime_status, std::string_view power_control, double now_s,
+                     std::optional<double>& last_active_s, std::optional<double>& last_probe_s,
+                     double hold_s = 5.0, double probe_s = 30.0);
 
 // Lowercase "dddd:bb:dd.f": NVML's 8-digit domain cut to its last 4 digits, a
 // missing domain becomes "0000", surrounding whitespace trimmed.

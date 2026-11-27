@@ -111,8 +111,8 @@ bool guess_integrated(GpuVendor vendor, uint64_t dedicated_bytes) {
     return dedicated_bytes < kGiB && vendor != GpuVendor::Nvidia;
 }
 
-bool resolve_integrated(std::optional<bool> dxcore_is_integrated, GpuVendor vendor, uint64_t dedicated_bytes) {
-    return dxcore_is_integrated ? *dxcore_is_integrated : guess_integrated(vendor, dedicated_bytes);
+bool resolve_integrated(std::optional<bool> os_is_integrated, GpuVendor vendor, uint64_t dedicated_bytes) {
+    return os_is_integrated ? *os_is_integrated : guess_integrated(vendor, dedicated_bytes);
 }
 
 GpuVendor vendor_from_pci(uint16_t vendor_id) {
@@ -160,9 +160,11 @@ bool linux_nvml_allowed(std::string_view runtime_status) {
     return s != "suspended" && s != "suspending";
 }
 
-bool linux_dgpu_poll(std::string_view runtime_status, double now_s, std::optional<double>& last_active_s,
-                     std::optional<double>& last_probe_s, double hold_s, double probe_s) {
+bool linux_dgpu_poll(std::string_view runtime_status, std::string_view power_control, double now_s,
+                     std::optional<double>& last_active_s, std::optional<double>& last_probe_s, double hold_s,
+                     double probe_s) {
     if (!linux_nvml_allowed(runtime_status)) return false;
+    if (procfs::trim(power_control) != "auto") return true;  // runtime PM off: never suspends
     if (last_active_s && now_s - *last_active_s < hold_s) return true;
     if (!last_probe_s || now_s - *last_probe_s >= probe_s) {
         last_probe_s = now_s;

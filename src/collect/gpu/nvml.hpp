@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -55,10 +56,20 @@ public:
     std::vector<Proc> processes(std::size_t device_index);
     std::vector<Proc> processes_by_pci(std::string_view bus_id);
 
+    // Test double without a library: device_by_pci answers through `device` (empty
+    // -> nullopt), the other queries return nothing, and destruction (where the
+    // real object calls nvmlShutdown) calls `on_shutdown`.
+    struct Fake {
+        std::function<std::optional<Device>(std::string_view bus_id)> device;
+        std::function<void()> on_shutdown;
+    };
+    static std::unique_ptr<Nvml> fake(Fake f);
+
     struct Api;
 
 private:
     Nvml() = default;
+    std::unique_ptr<Fake> fake_;
     Device fill(void* handle);
     std::vector<Proc> processes_of(void* handle);
     void* lib_ = nullptr;

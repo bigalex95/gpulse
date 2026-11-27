@@ -118,8 +118,16 @@ std::vector<Card> enumerate_cards(const fs::path& sys_root) {
         }
 
         uint64_t vram_total = 0;
+        std::optional<bool> os_integrated;
         if (c.vendor == GpuVendor::Amd) {
-            vram_total = read_u64(c.dev / "mem_info_vram_total", buf).value_or(0);
+            // amdgpu hides mem_info_vram_vendor when the VRAM vendor is unknown, as on
+            // APUs, whose UMA carve-out (often 2-4 GiB) defeats the size heuristic.
+            // Only trusted when the amdgpu memory attributes are there at all.
+            if (const auto total = read_u64(c.dev / "mem_info_vram_total", buf)) {
+                vram_total = *total;
+                os_integrated = !fs::exists(c.dev / "mem_info_vram_vendor", ec);
+                ec.clear();
+            }
             std::vector<fs::path> hw;
             fs::directory_iterator h(c.dev / "hwmon", ec), hend;
             for (; !ec && h != hend; h.increment(ec)) hw.push_back(h->path());
@@ -127,7 +135,7 @@ std::vector<Card> enumerate_cards(const fs::path& sys_root) {
             std::sort(hw.begin(), hw.end());
             if (!hw.empty()) c.hwmon = hw.front();
         }
-        c.integrated = guess_integrated(c.vendor, vram_total);
+        c.integrated = resolve_integrated(os_integrated, c.vendor, vram_total);
         out.push_back(std::move(c));
     }
     std::stable_partition(out.begin(), out.end(), [](const Card& x) { return !x.integrated; });
@@ -153,6 +161,7 @@ public:
         // A reused Snapshot must not keep or duplicate data from the last sample.
         snap.gpus.clear();
         if (include_procs) snap.gpu_procs.clear();
+        bool nvml_used = false;
         try {
             const double now = now_();
             snap.gpus.reserve(cards_.size());
@@ -165,16 +174,20 @@ public:
                 g.integrated = c.integrated;
                 if (c.vendor == GpuVendor::Nvidia || c.vendor == GpuVendor::Amd) {
                     // Runtime-suspended card: querying it (NVML or amdgpu sysfs metrics)
-                    // would wake it. An awake idle dGPU is only probed every 30 s so its
-                    // autosuspend timer can expire (linux_dgpu_poll); integrated GPUs are
-                    // always powered and polled every tick. Not polled -> name only.
-                    std::string status;
+                    // would wake it. An awake idle dGPU that can autosuspend
+                    // (power/control "auto") is only probed every 30 s so its timer can
+                    // expire (linux_dgpu_poll); integrated GPUs and cards with runtime PM
+                    // off are polled every tick. Not polled -> name only.
+                    std::string status, control;
                     read_file(c.dev / "power" / "runtime_status", status);
-                    const bool poll = c.integrated ? linux_nvml_allowed(status)
-                                                   : linux_dgpu_poll(status, now, c.last_active, c.last_probe);
+                    if (!c.integrated) read_file(c.dev / "power" / "control", control);
+                    const bool poll = c.integrated
+                                          ? linux_nvml_allowed(status)
+                                          : linux_dgpu_poll(status, control, now, c.last_active, c.last_probe);
                     if (poll) {
-                        const bool active = c.vendor == GpuVendor::Nvidia ? sample_nvidia(c, g, include_procs, i, snap)
-                                                                          : sample_amd(c, g);
+                        const bool nv = c.vendor == GpuVendor::Nvidia;
+                        nvml_used = nvml_used || nv;
+                        const bool active = nv ? sample_nvidia(c, g, include_procs, i, snap) : sample_amd(c, g);
                         if (active) c.last_active = now;
                     }
                 }
@@ -184,15 +197,19 @@ public:
         } catch (...) {
             // Allocation failure: keep whatever was filled; never let it escape.
         }
+        // No NVIDIA card polled this tick (hold expired, between probes, or
+        // suspended): nvmlShutdown releases the device handles, which could keep an
+        // RTD3 dGPU in D0. Re-initialised on the next poll, at most every 30 s idle.
+        if (!nvml_used) nvml_.reset();
     }
 
 private:
     // Fills NVML metrics (and processes on include_procs ticks). True when the card
     // is active: util >= kNvmlActiveUtil or a process holds VRAM on it.
     bool sample_nvidia(Card& c, GpuSample& g, bool include_procs, std::size_t index, Snapshot& snap) {
-        if (!nvml_tried_) {
-            nvml_tried_ = true;
+        if (!nvml_ && !nvml_absent_) {
             if (load_) nvml_ = load_();
+            nvml_absent_ = !nvml_;  // library missing/failing: never retried
         }
         if (!nvml_ || c.bus_id.empty()) return false;
         // By PCI bus id: NVML initialises only this GPU, never a suspended sibling.
@@ -251,8 +268,10 @@ private:
     NvmlLoader load_;
     std::function<double()> now_;  // seconds, monotonic
     std::vector<Card> cards_;
-    std::unique_ptr<Nvml> nvml_;  // loaded the first time an NVIDIA card is polled
-    bool nvml_tried_ = false;
+    // Loaded when an NVIDIA card is polled, released (nvmlShutdown) after a tick
+    // that polls none, loaded again on the next poll.
+    std::unique_ptr<Nvml> nvml_;
+    bool nvml_absent_ = false;  // a load failed: no NVML for this process
     std::string buf_;  // reused file buffer
 };
 
