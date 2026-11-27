@@ -1,0 +1,143 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  APP_NAME: gpulse
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Configure
+        run: cmake --preset win "-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/.deps" "-DAPP_NAME=$env:APP_NAME"
+
+      - name: Build
+        run: cmake --build --preset win
+
+      - name: Test
+        run: ctest --preset win --output-on-failure
+
+      - name: Check binary
+        run: |
+          $exe = "build/win/Release/$env:APP_NAME.exe"
+          if (-not (Test-Path $exe)) { Write-Error "missing $exe"; exit 1 }
+
+  linux:
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Configure
+        run: cmake --preset unix "-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/.deps" "-DAPP_NAME=${APP_NAME}"
+
+      - name: Build
+        run: cmake --build --preset unix
+
+      - name: Test
+        run: ctest --preset unix --output-on-failure
+
+      - name: Check libstdc++ is linked statically
+        run: |
+          ldd "build/unix/${APP_NAME}"
+          if ldd "build/unix/${APP_NAME}" | grep -q 'libstdc++'; then
+            echo "::error::build/unix/${APP_NAME} links libstdc++ dynamically"
+            exit 1
+          fi
+
+  macos:
+    runs-on: macos-14
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: brew install ninja
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Configure
+        run: cmake --preset macos "-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/.deps" "-DAPP_NAME=${APP_NAME}"
+
+      - name: Build
+        run: cmake --build --preset macos
+
+      - name: Test
+        run: ctest --preset macos --output-on-failure
+
+      - name: Check universal binary
+        run: |
+          archs="$(lipo -archs "build/macos/${APP_NAME}")"
+          echo "archs: ${archs}"
+          for arch in x86_64 arm64; do
+            case " ${archs} " in
+              *" ${arch} "*) ;;
+              *) echo "::error::build/macos/${APP_NAME} lacks ${arch}"; exit 1 ;;
+            esac
+          done
+
+  scripts:
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+
+      - name: Shellcheck
+        run: |
+          shopt -s nullglob
+          files=()
+          for f in install.sh tools/*.sh; do
+            [ -f "$f" ] && files+=("$f")
+          done
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No shell scripts yet; skipping."
+            exit 0
+          fi
+          shellcheck "${files[@]}"
