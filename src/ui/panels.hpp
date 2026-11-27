@@ -19,6 +19,7 @@ struct UiState {
     std::vector<std::string> warnings;  // config/theme warnings; footer shows the first
     int tick = 0;                       // header dot blinks on tick parity
     std::optional<std::string> clock;   // fixed "HH:MM:SS" (tests); empty -> local time
+    int gpu_count = 0;                  // GPUs in the latest snapshot (options "gpu" row)
 };
 
 struct DrawCtx {

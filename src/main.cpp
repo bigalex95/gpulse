@@ -1,7 +1,14 @@
 #include <iostream>
-#include <string_view>
+#include <string>
+#include <vector>
 
+#include "app/app.hpp"
+#include "app/cli.hpp"
 #include "app_info.hpp"
+#include "collect/demo.hpp"
+#include "config/config.hpp"
+#include "config/paths.hpp"
+#include "ui/theme.hpp"
 
 namespace {
 
@@ -9,23 +16,56 @@ void print_version() {
     std::cout << gp::kAppName << ' ' << gp::kVersion << '\n';
 }
 
-void print_help() {
-    std::cout << gp::kAppName << ' ' << gp::kVersion << " - terminal system monitor with GPU\n"
-              << "\n"
-              << "Usage: " << gp::kAppName << " [options]\n"
-              << "\n"
-              << "Options:\n"
-              << "  --version   Print version and exit\n"
-              << "  --help      Print this help and exit\n";
+void print_help(std::ostream& out) {
+    out << gp::kAppName << ' ' << gp::kVersion << " - terminal system monitor with GPU\n"
+        << "\n"
+        << "Usage: " << gp::kAppName << " [options]\n"
+        << "\n"
+        << "Options:\n"
+        << "  --demo [SCENARIO]  Show simulated data: idle, work (default), game, ml\n"
+        << "  --theme NAME       Theme for this run (aurora, btop, nord or a user theme)\n"
+        << "  --interval MS      Refresh interval for this run, 250-5000\n"
+        << "  --config PATH      Use this config file instead of the default\n"
+        << "  --version          Print version and exit\n"
+        << "  --help             Print this help and exit\n"
+        << "\n"
+        << "Keys: 1-5 panels, t theme, +/- interval, arrows select, o options, q/Esc quit\n";
 }
 
-} // namespace
+}  // namespace
 
 int main(int argc, char** argv) {
-    if (argc > 1 && std::string_view(argv[1]) == "--version") {
+    const std::vector<std::string> args(argv + 1, argv + argc);
+    const gp::CliOptions cli = gp::parse_cli(args);
+    if (!cli.error.empty()) {
+        std::cerr << gp::kAppName << ": " << cli.error << "\n\n";
+        print_help(std::cerr);
+        return 2;
+    }
+    if (cli.help) {
+        print_help(std::cout);
+        return 0;
+    }
+    if (cli.version) {
         print_version();
         return 0;
     }
-    print_help();
-    return 0;
+
+    const std::filesystem::path cfg_path = cli.config ? *cli.config : gp::config_file();
+    gp::ConfigLoad load = gp::load_config_file(cfg_path);
+    std::vector<std::string> warnings = std::move(load.warnings);
+    // First run: write the defaults so the file exists to edit (before CLI overrides,
+    // which apply to this run only).
+    std::error_code ec;
+    if (!std::filesystem::exists(cfg_path, ec) && !ec && !gp::save_config_file(cfg_path, load.cfg))
+        warnings.push_back("config: cannot create the config file");
+    std::vector<gp::Theme> themes =
+        gp::merge_themes(gp::load_user_themes(gp::config_dir() / "themes", &warnings));
+    gp::apply_overrides(cli, load.cfg, themes, warnings);
+
+    // Real collectors arrive in later tasks; until then every run shows demo data.
+    gp::DemoCollector demo;
+    demo.set_scenario(cli.demo.value_or("work"));
+    return gp::run_app(load.cfg, cfg_path, [&demo] { return demo.sample(); }, std::move(themes),
+                       std::move(warnings));
 }

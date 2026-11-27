@@ -59,7 +59,8 @@ void draw_footer(DrawCtx& c) {
     Painter& p = c.p;
     const int W = p.cols(), y = p.rows() - 1;
     static const char* const keys[][2] = {
-        {"q", "quit"}, {"+/-", "interval"}, {"t", "theme"}, {"1-5", "panels"}, {"↑↓", "select"}};
+        {"q", "quit"}, {"+/-", "interval"}, {"t", "theme"}, {"1-5", "panels"}, {"↑↓", "select"},
+        {"o", "options"}};
     int x = 1;
     for (const auto& k : keys) {
         if (x + pu::width(k[0]) + pu::width(k[1]) + 3 > W) break;

@@ -1,6 +1,7 @@
 #include "ui/dashboard.hpp"
 
 #include "ui/layout.hpp"
+#include "ui/options.hpp"
 #include "ui/panel_util.hpp"
 
 namespace gp {
@@ -22,6 +23,7 @@ void draw_dashboard(DrawCtx& c) {
         c.p.put(pu::floor_div(c.p.cols(), 2) - 14, pu::floor_div(c.p.rows(), 2),
                 "all panels hidden — press 1-5", c.th.dim);
     draw_footer(c);
+    if (c.ui.options_open) draw_options(c);
 }
 
 }  // namespace gp
