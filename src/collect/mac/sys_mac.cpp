@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "collect/collector.hpp"
+#include "collect/mac/cf_util.hpp"
 #include "collect/macstat.hpp"
 #include "collect/rate.hpp"
 
@@ -39,35 +40,9 @@ using Clock = std::chrono::steady_clock;
 
 constexpr auto kSlowRefresh = std::chrono::seconds(10);  // mounts/statfs, battery, interface pick
 
-// Owns one CoreFoundation reference from a Copy/Create call; CFRelease on scope exit.
-class CfRef {
-public:
-    explicit CfRef(CFTypeRef r = nullptr) : r_(r) {}
-    ~CfRef() {
-        if (r_) CFRelease(r_);
-    }
-    CfRef(const CfRef&) = delete;
-    CfRef& operator=(const CfRef&) = delete;
-    CFTypeRef get() const { return r_; }
-
-private:
-    CFTypeRef r_;
-};
-
-// Owns one IOKit object (service, iterator); IOObjectRelease on scope exit.
-class IoRef {
-public:
-    explicit IoRef(io_object_t o = IO_OBJECT_NULL) : o_(o) {}
-    ~IoRef() {
-        if (o_ != IO_OBJECT_NULL) IOObjectRelease(o_);
-    }
-    IoRef(const IoRef&) = delete;
-    IoRef& operator=(const IoRef&) = delete;
-    io_object_t get() const { return o_; }
-
-private:
-    io_object_t o_;
-};
+using mac::CfRef;
+using mac::cf_number;
+using mac::IoRef;
 
 // Integer sysctl of 4 or 8 bytes (hw.memsize, hw.cpufrequency); nullopt when absent.
 std::optional<uint64_t> sysctl_u64(const char* name) {
@@ -91,15 +66,6 @@ std::string sysctl_string(const char* name) {
     s.resize(len);
     while (!s.empty() && (s.back() == '\0' || s.back() == ' ')) s.pop_back();
     return s;
-}
-
-// CFNumber value of `key` in `dict` as long long; nullopt when missing or not a number.
-std::optional<long long> cf_number(CFDictionaryRef dict, CFStringRef key) {
-    const CFTypeRef v = CFDictionaryGetValue(dict, key);  // Get rule: not owned
-    if (!v || CFGetTypeID(v) != CFNumberGetTypeID()) return std::nullopt;
-    long long out = 0;
-    if (!CFNumberGetValue(static_cast<CFNumberRef>(v), kCFNumberLongLongType, &out)) return std::nullopt;
-    return out;
 }
 
 std::optional<bool> cf_bool(CFDictionaryRef dict, CFStringRef key) {
@@ -456,9 +422,6 @@ private:
 }  // namespace
 
 std::unique_ptr<SystemCollector> SystemCollector::create() { return std::make_unique<MacSystemCollector>(); }
-
-// Temporary stub; the macOS GPU collector (gpu_mac.cpp) replaces it in a later task.
-std::unique_ptr<GpuCollector> GpuCollector::create() { return nullptr; }
 
 std::string process_name(uint32_t pid) {
     try {

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <limits>
 #include <map>
 
 #include "collect/procfs.hpp"
@@ -118,6 +119,35 @@ GpuVendor vendor_from_pci(uint16_t vendor_id) {
         case 0x8086: return GpuVendor::Intel;
         case 0x106B: return GpuVendor::Apple;
         default: return GpuVendor::Other;
+    }
+}
+
+GpuVendor vendor_from_name(std::string_view name) {
+    const auto has = [name](std::string_view s) { return name.find(s) != std::string_view::npos; };
+    if (has("Apple")) return GpuVendor::Apple;
+    if (has("AMD") || has("Radeon")) return GpuVendor::Amd;
+    if (has("Intel")) return GpuVendor::Intel;
+    if (has("NVIDIA") || has("GeForce")) return GpuVendor::Nvidia;
+    return GpuVendor::Other;
+}
+
+void apply_accel_stats(GpuSample& g, std::optional<int64_t> util_pct, std::optional<int64_t> in_use_sys_mem,
+                       std::optional<int64_t> vram_used, std::optional<int64_t> vram_total_mb) {
+    g.util.reset();
+    g.shared_used.reset();
+    g.vram_used.reset();
+    g.vram_total.reset();
+    if (util_pct) g.util = clamp_pct(static_cast<double>(*util_pct));
+    if (g.vendor == GpuVendor::Apple || g.integrated) {
+        if (in_use_sys_mem && *in_use_sys_mem >= 0) g.shared_used = static_cast<uint64_t>(*in_use_sys_mem);
+        return;
+    }
+    constexpr int64_t kMaxMb = std::numeric_limits<int64_t>::max() / (1024 * 1024);
+    if (vram_total_mb && *vram_total_mb > 0 && *vram_total_mb <= kMaxMb)
+        g.vram_total = static_cast<uint64_t>(*vram_total_mb) * 1024 * 1024;
+    if (vram_used && *vram_used >= 0) {
+        g.vram_used = static_cast<uint64_t>(*vram_used);
+        if (g.vram_total) g.vram_used = std::min(*g.vram_used, *g.vram_total);
     }
 }
 

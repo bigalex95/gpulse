@@ -58,6 +58,14 @@ std::unique_ptr<GpuCollector> make_linux_gpu_collector(std::filesystem::path sys
                                                        std::function<double()> now = {});
 #endif
 
+#ifdef __APPLE__
+// macOS GPU collector over the IOAccelerator services (enumerated once here):
+// name from the registry "model", utilisation and memory from each sample's
+// "PerformanceStatistics". No temperature, power or per-process data: gpu_procs
+// is cleared on include_procs ticks. Never throws.
+std::unique_ptr<GpuCollector> make_mac_gpu_collector();
+#endif
+
 // Executable file name of a process ("chrome.exe"); "pid <n>" when the process is
 // gone, protected or nameless. Never empty.
 std::string process_name(uint32_t pid);

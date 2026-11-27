@@ -143,6 +143,83 @@ TEST_CASE("gpu: vendor_from_pci") {
     CHECK(gp::vendor_from_pci(0x1234) == gp::GpuVendor::Other);
 }
 
+TEST_CASE("gpu: vendor_from_name") {
+    CHECK(gp::vendor_from_name("Apple M2 Pro") == gp::GpuVendor::Apple);
+    CHECK(gp::vendor_from_name("AMD Radeon Pro 5500M") == gp::GpuVendor::Amd);
+    CHECK(gp::vendor_from_name("Radeon Pro 560X") == gp::GpuVendor::Amd);
+    CHECK(gp::vendor_from_name("Intel(R) UHD Graphics 630") == gp::GpuVendor::Intel);
+    CHECK(gp::vendor_from_name("Intel Iris Plus Graphics") == gp::GpuVendor::Intel);
+    CHECK(gp::vendor_from_name("NVIDIA GeForce GT 750M") == gp::GpuVendor::Nvidia);
+    CHECK(gp::vendor_from_name("GeForce GTX 680") == gp::GpuVendor::Nvidia);
+    CHECK(gp::vendor_from_name("GPU") == gp::GpuVendor::Other);
+    CHECK(gp::vendor_from_name("") == gp::GpuVendor::Other);
+}
+
+TEST_CASE("gpu: apply_accel_stats on an Apple GPU") {
+    gp::GpuSample g;
+    g.vendor = gp::GpuVendor::Apple;
+    g.integrated = true;
+    gp::apply_accel_stats(g, 37, 512ll << 20, 999, 8192);
+    REQUIRE(g.util.has_value());
+    CHECK(*g.util == doctest::Approx(0.37));
+    REQUIRE(g.shared_used.has_value());
+    CHECK(*g.shared_used == (512ull << 20));
+    CHECK(!g.vram_used.has_value());  // unified memory: no VRAM
+    CHECK(!g.vram_total.has_value());
+}
+
+TEST_CASE("gpu: apply_accel_stats on a discrete AMD GPU") {
+    gp::GpuSample g;
+    g.vendor = gp::GpuVendor::Amd;
+    gp::apply_accel_stats(g, 5, 123, 1ll << 30, 4096);
+    CHECK(*g.util == doctest::Approx(0.05));
+    REQUIRE(g.vram_used.has_value());
+    CHECK(*g.vram_used == (1ull << 30));
+    REQUIRE(g.vram_total.has_value());
+    CHECK(*g.vram_total == 4096ull * 1024 * 1024);
+    CHECK(!g.shared_used.has_value());
+}
+
+TEST_CASE("gpu: apply_accel_stats clamps and hides missing or invalid values") {
+    gp::GpuSample g;
+    g.vendor = gp::GpuVendor::Amd;
+    gp::apply_accel_stats(g, 150, std::nullopt, 8ll << 30, 4096);
+    CHECK(*g.util == 1.0);
+    CHECK(*g.vram_used == *g.vram_total);  // used never exceeds total
+
+    gp::GpuSample h;
+    h.vendor = gp::GpuVendor::Amd;
+    gp::apply_accel_stats(h, -3, std::nullopt, -1, 0);
+    CHECK(*h.util == 0.0);
+    CHECK(!h.vram_used.has_value());   // negative: invalid
+    CHECK(!h.vram_total.has_value());  // 0 MB: unknown
+
+    gp::GpuSample a;
+    a.vendor = gp::GpuVendor::Apple;
+    a.integrated = true;
+    gp::apply_accel_stats(a, std::nullopt, -5, std::nullopt, std::nullopt);
+    CHECK(!a.util.has_value());
+    CHECK(!a.shared_used.has_value());
+
+    // An Intel iGPU on an Intel Mac: system memory in use is shared memory.
+    gp::GpuSample i;
+    i.vendor = gp::GpuVendor::Intel;
+    i.integrated = true;
+    gp::apply_accel_stats(i, 10, 300ll << 20, std::nullopt, std::nullopt);
+    CHECK(*i.shared_used == (300ull << 20));
+    CHECK(!i.vram_used.has_value());
+}
+
+TEST_CASE("gpu: apply_accel_stats resets stale fields") {
+    gp::GpuSample g;
+    g.vendor = gp::GpuVendor::Amd;
+    gp::apply_accel_stats(g, 50, std::nullopt, 100, 1);
+    gp::apply_accel_stats(g, std::nullopt, std::nullopt, std::nullopt, std::nullopt);
+    CHECK(!g.util.has_value());
+    CHECK(!g.vram_used.has_value());
+    CHECK(!g.vram_total.has_value());
+}
+
 TEST_CASE("gpu: linux_nvml_allowed") {
     CHECK(!gp::linux_nvml_allowed("suspended"));
     CHECK(!gp::linux_nvml_allowed("suspending"));

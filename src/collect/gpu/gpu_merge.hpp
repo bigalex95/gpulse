@@ -65,6 +65,21 @@ bool guess_integrated(GpuVendor vendor, uint64_t dedicated_bytes);
 // PCI vendor id -> vendor (0x10DE NVIDIA, 0x1002/0x1022 AMD, 0x8086 Intel, 0x106B Apple).
 GpuVendor vendor_from_pci(uint16_t vendor_id);
 
+// GPU marketing name -> vendor (macOS IOAccelerator "model"). Case-sensitive
+// substrings: "Apple" -> Apple, "AMD"/"Radeon" -> Amd, "Intel" -> Intel,
+// "NVIDIA"/"GeForce" -> Nvidia, else Other.
+GpuVendor vendor_from_name(std::string_view name);
+
+// macOS IOAccelerator "PerformanceStatistics" values -> sample fields; every
+// field it owns (util, shared_used, vram_used, vram_total) is reset first, so a
+// missing or invalid value hides the metric. util_pct ("Device Utilization %",
+// 0-100) is clamped to [0, 1]. Apple or integrated GPUs (unified memory):
+// in_use_sys_mem ("In use system memory", bytes) -> shared_used, no VRAM. Others:
+// vram_used ("vramUsedBytes") and vram_total_mb ("VRAM,totalMB", MiB) -> bytes,
+// used clamped to total. Negative byte counts and a 0 MB total are ignored.
+void apply_accel_stats(GpuSample& g, std::optional<int64_t> util_pct, std::optional<int64_t> in_use_sys_mem,
+                       std::optional<int64_t> vram_used, std::optional<int64_t> vram_total_mb);
+
 // Linux: may a device with this sysfs power/runtime_status be queried (NVML,
 // amdgpu sysfs metrics)? False only for "suspended"/"suspending": querying would
 // wake a runtime-suspended dGPU. Missing file ("") or "unsupported" -> true.
