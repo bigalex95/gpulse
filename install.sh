@@ -2,7 +2,7 @@
 # Installs, upgrades or removes gpulse on Linux (x86_64) and macOS (per user,
 # no root).
 #
-#   curl -fsSL https://raw.githubusercontent.com/OWNER/gpulse/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/bigalex95/gpulse/main/install.sh | sh
 #   curl -fsSL .../install.sh | sh -s -- --version 0.1.0
 #
 # Usage: install.sh [--version V] [--source DIR] [--prefix DIR] [--uninstall]
@@ -14,13 +14,13 @@
 #                  ~/.local/bin)
 #   --uninstall    remove the installed binary
 #
-# The GitHub repository comes from $GPULSE_REPO (default OWNER/gpulse).
+# The GitHub repository comes from $GPULSE_REPO (default bigalex95/gpulse).
 # The archive is verified against SHA256SUMS.txt before anything is changed;
 # the binary is replaced atomically (rename), so a running gpulse keeps working.
 set -eu
 
 APP_NAME=gpulse
-REPO="${GPULSE_REPO:-OWNER/gpulse}"
+REPO="${GPULSE_REPO:-bigalex95/gpulse}"
 SUMS=SHA256SUMS.txt
 
 version="${GPULSE_VERSION:-latest}"

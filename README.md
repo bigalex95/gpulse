@@ -33,13 +33,13 @@ Windows (PowerShell, no admin; installs to `%LOCALAPPDATA%\Programs\gpulse`, add
 the user `PATH` and creates a Start-menu shortcut):
 
 ```powershell
-irm https://raw.githubusercontent.com/OWNER/gpulse/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/bigalex95/gpulse/main/install.ps1 | iex
 ```
 
 Linux (x86_64) and macOS (installs to `~/.local/bin`, no root):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/OWNER/gpulse/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/bigalex95/gpulse/main/install.sh | sh
 ```
 
 Both installers download the release archive and `SHA256SUMS.txt`, verify the
@@ -53,16 +53,16 @@ upgrades in place. The macOS installer clears the quarantine attribute on the bi
 |---|---|---|
 | `GPULSE_VERSION` | Release to install, e.g. `0.1.0` | `latest` |
 | `GPULSE_INSTALL_DIR` | Install directory | `%LOCALAPPDATA%\Programs\gpulse` / `~/.local/bin` |
-| `GPULSE_REPO` | GitHub repository to download from | `OWNER/gpulse` |
+| `GPULSE_REPO` | GitHub repository to download from | `bigalex95/gpulse` |
 
 ```powershell
-$env:GPULSE_VERSION = '0.1.0'; irm https://raw.githubusercontent.com/OWNER/gpulse/main/install.ps1 | iex
+$env:GPULSE_VERSION = '0.1.0'; irm https://raw.githubusercontent.com/bigalex95/gpulse/main/install.ps1 | iex
 ```
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/OWNER/gpulse/main/install.sh | GPULSE_VERSION=0.1.0 sh
+curl -fsSL https://raw.githubusercontent.com/bigalex95/gpulse/main/install.sh | GPULSE_VERSION=0.1.0 sh
 # or
-curl -fsSL https://raw.githubusercontent.com/OWNER/gpulse/main/install.sh | sh -s -- --version 0.1.0
+curl -fsSL https://raw.githubusercontent.com/bigalex95/gpulse/main/install.sh | sh -s -- --version 0.1.0
 ```
 
 Explicit options win over the variables. `install.sh` also accepts `--prefix DIR` and `--source DIR` (install from a local
@@ -75,13 +75,13 @@ Windows (removes the shortcut, the install directory and its `PATH` entry; your 
 in `%APPDATA%\gpulse` is kept):
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/OWNER/gpulse/main/install.ps1))) -Uninstall
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/bigalex95/gpulse/main/install.ps1))) -Uninstall
 ```
 
 Linux and macOS (removes the binary; `~/.config/gpulse` is kept):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/OWNER/gpulse/main/install.sh | sh -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/bigalex95/gpulse/main/install.sh | sh -s -- --uninstall
 ```
 
 If you installed with `--prefix DIR` (or `GPULSE_INSTALL_DIR`), pass the same
@@ -90,7 +90,7 @@ If you installed with `--prefix DIR` (or `GPULSE_INSTALL_DIR`), pass the same
 ### Manual download
 
 Download the archive for your OS from the
-[Releases](https://github.com/OWNER/gpulse/releases) page:
+[Releases](https://github.com/bigalex95/gpulse/releases) page:
 
 | OS | Asset |
 |---|---|

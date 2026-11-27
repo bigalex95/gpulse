@@ -14,7 +14,7 @@
 
   Environment (useful with `irm ... | iex`, where parameters cannot be passed;
   explicit parameters win):
-    GPULSE_REPO         GitHub repository (default OWNER/gpulse)
+    GPULSE_REPO         GitHub repository (default bigalex95/gpulse)
     GPULSE_VERSION      default for -Version
     GPULSE_INSTALL_DIR  default for -InstallDir
 
@@ -43,10 +43,10 @@
   Testing aid: do not add or remove the user PATH entry.
 
 .EXAMPLE
-  irm https://raw.githubusercontent.com/OWNER/gpulse/main/install.ps1 | iex
+  irm https://raw.githubusercontent.com/bigalex95/gpulse/main/install.ps1 | iex
 
 .EXAMPLE
-  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/OWNER/gpulse/main/install.ps1))) -Version 0.1.0
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/bigalex95/gpulse/main/install.ps1))) -Version 0.1.0
 
 .EXAMPLE
   ./install.ps1 -Source dist -InstallDir $env:TEMP\gpulse-test -NoShortcut -NoPath
@@ -75,7 +75,7 @@ function Invoke-GpulseInstaller {
     $ProgressPreference = 'SilentlyContinue'
 
     $AppName = 'gpulse'
-    $Repo = if ($env:GPULSE_REPO) { $env:GPULSE_REPO } else { 'OWNER/gpulse' }
+    $Repo = if ($env:GPULSE_REPO) { $env:GPULSE_REPO } else { 'bigalex95/gpulse' }
     $Asset = "$AppName-windows-x64.zip"
     $SumsName = 'SHA256SUMS.txt'
 
