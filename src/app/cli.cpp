@@ -55,10 +55,24 @@ CliOptions parse_cli(const std::vector<std::string>& args) {
             }
         } else if (a == "--config") {
             if (const auto* v = value()) o.config = std::filesystem::path(*v);  // argv code page
+        } else if (a == "--install-shortcut") {
+            o.install_shortcut = true;
+        } else if (a == "--uninstall-shortcut") {
+            o.uninstall_shortcut = true;
+        } else if (a == "--font-size") {
+            if (const auto* v = value()) {
+                int n = 0;
+                if (parse_int(*v, n)) o.font_size = n;
+                else fail("--font-size: '" + *v + "' is not a number");
+            }
         } else {
             fail("unknown option '" + a + "'");
         }
     }
+    if (o.error.empty() && o.font_size && !o.install_shortcut)
+        fail("--font-size is only valid with --install-shortcut");
+    if (o.error.empty() && o.install_shortcut && o.uninstall_shortcut)
+        fail("--install-shortcut and --uninstall-shortcut exclude each other");
     return o;
 }
 

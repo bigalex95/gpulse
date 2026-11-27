@@ -17,11 +17,15 @@ struct CliOptions {
     std::optional<int> interval_ms;
     std::optional<std::string> bad_interval;  // non-numeric --interval value (warning)
     std::optional<std::filesystem::path> config;
+    bool install_shortcut = false, uninstall_shortcut = false;
+    std::optional<int> font_size;  // --font-size N (only with --install-shortcut)
     std::string error;  // non-empty: unknown flag or bad value (print help, exit 2)
 };
 
 // Flags: --demo [idle|work|game|ml], --theme NAME, --interval MS, --config PATH,
-// --version, --help (-h). A missing value or one starting with "--" is an error;
+// --install-shortcut [--font-size N], --uninstall-shortcut, --version, --help (-h).
+// --font-size needs --install-shortcut and a number (its 6-32 range is checked by
+// install_shortcut, exit 2); the two shortcut flags exclude each other. A missing value or one starting with "--" is an error;
 // a non-numeric --interval is not (apply_overrides warns and keeps the config value).
 CliOptions parse_cli(const std::vector<std::string>& args);
 

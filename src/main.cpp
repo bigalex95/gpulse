@@ -12,6 +12,7 @@
 #include "collect/demo.hpp"
 #include "config/config.hpp"
 #include "config/paths.hpp"
+#include "platform/launcher.hpp"
 #include "ui/theme.hpp"
 
 namespace {
@@ -30,6 +31,10 @@ void print_help(std::ostream& out) {
         << "  --theme NAME       Theme for this run (aurora, btop, nord or a user theme)\n"
         << "  --interval MS      Refresh interval for this run, 250-5000\n"
         << "  --config PATH      Use this config file instead of the default\n"
+        << "  --install-shortcut [--font-size N]\n"
+        << "                     Windows: Start-menu shortcut opening a maximised Windows\n"
+        << "                     Terminal profile with font size N (6-32, default: config)\n"
+        << "  --uninstall-shortcut  Remove that shortcut and profile\n"
         << "  --version          Print version and exit\n"
         << "  --help             Print this help and exit\n"
         << "\n"
@@ -95,6 +100,11 @@ int main(int argc, char** argv) {
 
     const std::filesystem::path cfg_path = cli.config ? *cli.config : gp::config_file();
     gp::ConfigLoad load = gp::load_config_file(cfg_path);
+    if (cli.uninstall_shortcut) return gp::uninstall_shortcut();
+    if (cli.install_shortcut) {
+        for (const std::string& w : load.warnings) std::cerr << gp::kAppName << ": " << w << '\n';
+        return gp::install_shortcut(cli.font_size.value_or(load.cfg.font_size));
+    }
     std::vector<std::string> warnings = std::move(load.warnings);
     // First run: write the defaults so the file exists to edit (before CLI overrides,
     // which apply to this run only).
