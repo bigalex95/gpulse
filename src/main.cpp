@@ -1,9 +1,12 @@
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "app/app.hpp"
 #include "app/cli.hpp"
+#include "app/sampler.hpp"
+#include "collect/collector.hpp"
 #include "app_info.hpp"
 #include "collect/demo.hpp"
 #include "config/config.hpp"
@@ -30,6 +33,32 @@ void print_help(std::ostream& out) {
         << "  --help             Print this help and exit\n"
         << "\n"
         << "Keys: 1-5 panels, t theme, +/- interval, arrows select, o options, q/Esc quit\n";
+}
+
+// --demo: simulated data (include_procs ignored). Otherwise the real collectors;
+// either may be missing on this platform, and its metrics then stay hidden.
+gp::Sampler::Source make_source(const gp::CliOptions& cli) {
+    if (cli.demo) {
+        auto demo = std::make_shared<gp::DemoCollector>();
+        demo->set_scenario(*cli.demo);
+        return [demo](gp::Snapshot& snap, bool) { snap = demo->sample(); };
+    }
+    // Created on the sampler thread at its first sample: the first PDH query in a
+    // process costs ~1 s, which must not delay the first frame.
+    struct Real {
+        bool created = false;
+        std::unique_ptr<gp::SystemCollector> sys;
+        std::unique_ptr<gp::GpuCollector> gpu;
+    };
+    return [st = std::make_shared<Real>()](gp::Snapshot& snap, bool include_procs) {
+        if (!st->created) {
+            st->created = true;
+            st->sys = gp::SystemCollector::create();
+            st->gpu = gp::GpuCollector::create();
+        }
+        if (st->sys) st->sys->sample(snap);
+        if (st->gpu) st->gpu->sample(snap, include_procs);
+    };
 }
 
 }  // namespace
@@ -65,9 +94,6 @@ int main(int argc, char** argv) {
     gp::Config cfg = load.cfg;
     gp::apply_overrides(cli, cfg, themes, warnings);
 
-    // Real collectors arrive in later tasks; until then every run shows demo data.
-    gp::DemoCollector demo;
-    demo.set_scenario(cli.demo.value_or("work"));
-    return gp::run_app(cfg, cfg_path, [&demo] { return demo.sample(); }, std::move(themes),
-                       std::move(warnings), on_disk);
+    return gp::run_app(cfg, cfg_path, make_source(cli), std::move(themes), std::move(warnings),
+                       on_disk);
 }

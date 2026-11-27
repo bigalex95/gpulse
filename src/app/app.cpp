@@ -3,10 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <csignal>
-#include <condition_variable>
 #include <memory>
-#include <mutex>
-#include <thread>
 #include <utility>
 
 #include <ftxui/component/component.hpp>
@@ -81,56 +78,6 @@ KeyEvent to_key(const ftxui::Event& e) {
     return {Key::Other};
 }
 
-// Posts a tick every `interval` until stopped; restart() re-arms the wait.
-class Ticker {
-public:
-    Ticker(int interval_ms, std::function<void()> on_tick)
-        : interval_ms_(interval_ms), on_tick_(std::move(on_tick)), thread_([this] { run(); }) {}
-    ~Ticker() { stop(); }
-    Ticker(const Ticker&) = delete;
-    Ticker& operator=(const Ticker&) = delete;
-
-    void restart(int interval_ms) {
-        {
-            std::lock_guard lk(m_);
-            interval_ms_ = interval_ms;
-            ++generation_;
-        }
-        cv_.notify_all();
-    }
-
-    void stop() {
-        {
-            std::lock_guard lk(m_);
-            stopping_ = true;
-        }
-        cv_.notify_all();
-        if (thread_.joinable()) thread_.join();
-    }
-
-private:
-    void run() {
-        std::unique_lock lk(m_);
-        while (!stopping_) {
-            const auto gen = generation_;
-            const bool woken = cv_.wait_for(lk, std::chrono::milliseconds(interval_ms_),
-                                            [&] { return stopping_ || generation_ != gen; });
-            if (woken) continue;  // stop or restart
-            lk.unlock();
-            on_tick_();
-            lk.lock();
-        }
-    }
-
-    std::mutex m_;
-    std::condition_variable cv_;
-    int interval_ms_;
-    std::uint64_t generation_ = 0;
-    bool stopping_ = false;
-    std::function<void()> on_tick_;
-    std::thread thread_;  // last: starts after every other member is initialised
-};
-
 void ignore_signal(int) {}
 
 // Installs ignore_signal for `sig` and restores the previous handler on scope exit.
@@ -150,7 +97,7 @@ private:
 
 }  // namespace
 
-int run_app(Config cfg, std::filesystem::path cfg_path, std::function<Snapshot()> sample,
+int run_app(Config cfg, std::filesystem::path cfg_path, Sampler::Source source,
             std::vector<Theme> themes, std::vector<std::string> warnings,
             std::optional<Config> on_disk) {
     Config disk = on_disk.value_or(cfg);
@@ -164,34 +111,51 @@ int run_app(Config cfg, std::filesystem::path cfg_path, std::function<Snapshot()
         return themes.front();
     };
 
-    History hist;
-    Snapshot snap = sample();
-    hist.push(snap);
+    History hist;  // UI thread only
     UiState ui;
     ui.warnings = std::move(warnings);
-    ui.gpu_count = static_cast<int>(snap.gpus.size());
     bool save_failed = false;
 
     auto screen = ftxui::ScreenInteractive::Fullscreen();
     screen.TrackMouse(false);
 
+    // Declared after `screen`, so it is destroyed (and joined) first. Events posted
+    // before Loop() starts are queued and handled once it runs.
+    Sampler sampler(std::move(source), std::chrono::milliseconds(cfg.interval_ms),
+                    [&screen, tick] { screen.PostEvent(tick); });
+
+    // Drawn until the first sample arrives; snapshots are never mutated once published.
+    std::shared_ptr<const Snapshot> snap = std::make_shared<const Snapshot>();
+    std::string shown_error;
+    auto take = [&](std::shared_ptr<const Snapshot> next) {
+        if (!next || next == snap) return;
+        snap = std::move(next);
+        hist.push(*snap);
+        ++ui.tick;
+        ui.gpu_count = static_cast<int>(snap->gpus.size());
+        if (std::string err = sampler.last_error(); !err.empty() && err != shown_error) {
+            shown_error = err;
+            ui.warnings.insert(ui.warnings.begin(), "sampler: " + err);
+        }
+    };
+    // The sampler takes its first sample as soon as it starts; wait briefly for it so
+    // a fast source (demo) is on the first frame. A slow first sample (real
+    // collectors open PDH, ~1 s) arrives through the tick event instead.
+    take(sampler.wait_first(std::chrono::milliseconds(100)));
+
     auto renderer = ftxui::Renderer([&] {
         const Theme& th = theme_of();
         return std::make_shared<PainterNode>(
             [&](Painter& p) {
-                DrawCtx ctx{p, th, cfg, snap, hist, ui};
+                DrawCtx ctx{p, th, cfg, *snap, hist, ui};
                 draw_dashboard(ctx);
             },
             th.bg);
     });
 
-    std::unique_ptr<Ticker> ticker;
     auto root = ftxui::CatchEvent(renderer, [&](ftxui::Event e) {
         if (e == tick) {
-            snap = sample();
-            hist.push(snap);
-            ++ui.tick;
-            ui.gpu_count = static_cast<int>(snap.gpus.size());
+            take(sampler.latest());
             return true;
         }
         const KeyEvent k = to_key(e);
@@ -212,7 +176,7 @@ int run_app(Config cfg, std::filesystem::path cfg_path, std::function<Snapshot()
                     }
                     break;
                 case Effect::RestartTimer:
-                    if (ticker) ticker->restart(cfg.interval_ms);
+                    sampler.set_interval(std::chrono::milliseconds(cfg.interval_ms));
                     break;
                 case Effect::None:
                 case Effect::Redraw: break;
@@ -221,17 +185,13 @@ int run_app(Config cfg, std::filesystem::path cfg_path, std::function<Snapshot()
         return !fx.empty();
     });
 
-    ticker = std::make_unique<Ticker>(cfg.interval_ms,
-                                      [&screen, tick] { screen.PostEvent(tick); });
-
     // FTXUI records Ctrl+C/SIGTERM, ends the loop, then (App::Internal::PostMain)
     // restores the handler it found at Install and re-raises the signal. With the
     // CRT default that would kill the process inside Loop(); a no-op handler makes
     // the re-raise harmless so Loop() returns and we shut down normally.
     const SignalGuard sigint(SIGINT), sigterm(SIGTERM);
     screen.Loop(root);
-    ticker->stop();  // joined before `screen` is destroyed
-    return 0;
+    return 0;  // ~Sampler joins its thread before `screen` is destroyed
 }
 
 }  // namespace gp
