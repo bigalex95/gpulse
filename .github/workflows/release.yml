@@ -1,0 +1,211 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  APP_NAME: gpulse
+
+jobs:
+  guard:
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches CMake project version
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! printf '%s\n' "${TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::tag '${TAG}' is not of the form vX.Y.Z"
+            exit 1
+          fi
+          tag_version="${TAG#v}"
+          cmake_version="$(grep -E '^project\(' CMakeLists.txt | head -n 1 \
+            | sed -nE 's/.*[[:space:]]VERSION[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+).*/\1/p')"
+          echo "tag: ${tag_version}  CMakeLists.txt: ${cmake_version}"
+          if [ "${tag_version}" != "${cmake_version}" ]; then
+            echo "::error::tag ${TAG} does not match project VERSION ${cmake_version:-<none>} in CMakeLists.txt"
+            exit 1
+          fi
+          echo "version=${tag_version}" >> "${GITHUB_OUTPUT}"
+
+      - name: CHANGELOG has a section for the version
+        run: sh tools/changelog_section.sh "${{ steps.version.outputs.version }}"
+
+  windows:
+    needs: guard
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json') }}
+
+      - name: Configure
+        run: cmake --preset win "-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/.deps" "-DAPP_NAME=$env:APP_NAME"
+
+      - name: Build
+        run: cmake --build --preset win
+
+      - name: Test
+        run: ctest --preset win --output-on-failure
+
+      - name: Package
+        run: ./tools/package.ps1 -Exe "build/win/Release/$env:APP_NAME.exe" -Out dist -AppName $env:APP_NAME
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-windows-x64
+          path: dist/${{ env.APP_NAME }}-windows-x64.zip
+          if-no-files-found: error
+
+  linux:
+    needs: guard
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json') }}
+
+      - name: Configure
+        run: cmake --preset unix "-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/.deps" "-DAPP_NAME=${APP_NAME}"
+
+      - name: Build
+        run: cmake --build --preset unix
+
+      - name: Test
+        run: ctest --preset unix --output-on-failure
+
+      - name: Check libstdc++ is linked statically
+        run: |
+          ldd "build/unix/${APP_NAME}" > ldd.txt
+          cat ldd.txt
+          if grep -q 'libstdc++' ldd.txt; then
+            echo "::error::build/unix/${APP_NAME} links libstdc++ dynamically"
+            exit 1
+          fi
+
+      - name: Package
+        run: sh tools/package.sh "${APP_NAME}-linux-x64" "build/unix/${APP_NAME}" dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-linux-x64
+          path: dist/${{ env.APP_NAME }}-linux-x64.tar.gz
+          if-no-files-found: error
+
+  macos:
+    needs: guard
+    runs-on: macos-14
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: brew install ninja
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json') }}
+
+      - name: Configure
+        run: cmake --preset macos "-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/.deps" "-DAPP_NAME=${APP_NAME}"
+
+      - name: Build
+        run: cmake --build --preset macos
+
+      - name: Test
+        run: ctest --preset macos --output-on-failure
+
+      - name: Check universal binary
+        run: |
+          archs="$(lipo -archs "build/macos/${APP_NAME}")"
+          echo "archs: ${archs}"
+          for arch in x86_64 arm64; do
+            case " ${archs} " in
+              *" ${arch} "*) ;;
+              *) echo "::error::build/macos/${APP_NAME} lacks ${arch}"; exit 1 ;;
+            esac
+          done
+
+      - name: Package
+        run: sh tools/package.sh "${APP_NAME}-macos-universal" "build/macos/${APP_NAME}" dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-macos-universal
+          path: dist/${{ env.APP_NAME }}-macos-universal.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: [guard, windows, linux, macos]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum *.zip *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: |
+          notes="$(sh tools/changelog_section.sh "${VERSION}")"
+          # Draft first so the release only becomes visible with every asset attached.
+          gh release create "${TAG}" dist/* --draft --verify-tag \
+            --title "${APP_NAME} ${VERSION}" --notes "${notes}"
+          gh release edit "${TAG}" --draft=false

@@ -29,6 +29,8 @@ void draw_cpu(DrawCtx& c, Rect r) {
 
     std::string right = cpu_display_name(cpu.model);
     if (cpu.freq_ghz) right += (right.empty() ? "" : " · ") + pu::fixed(*cpu.freq_ghz, 1) + " GHz";
+    // Only where the OS exposes it (Linux hwmon); hidden otherwise, never a fake 0°C.
+    if (cpu.temp_c) right += (right.empty() ? "" : " · ") + pu::temp_text(*cpu.temp_c, c.cfg.temp_unit);
     const std::string bottom = ncore > 0 ? std::to_string(ncore) + " threads" : "";
     draw_box(c.p, r, t.border.cpu, t, "cpu", 1, right, bottom);
 

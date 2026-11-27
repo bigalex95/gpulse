@@ -3,6 +3,11 @@
 #include <windows.h>
 #include <dxgi.h>
 #include <tlhelp32.h>
+#include <wrl/client.h>
+// initguid: define the DXCORE_ADAPTER_ATTRIBUTE_* GUIDs here (no dxcore.lib link,
+// the factory comes from the runtime-loaded dxcore.dll).
+#include <initguid.h>
+#include <dxcore.h>
 
 #include <algorithm>
 #include <chrono>
@@ -71,7 +76,6 @@ std::string process_name(uint32_t pid) {
 
 namespace {
 
-constexpr uint64_t kGiB = 1024ull * 1024 * 1024;
 constexpr uint64_t kProcMinVram = 32ull * 1024 * 1024;
 constexpr double kProcMinUtil = 0.001;
 constexpr UINT kVendorMicrosoft = 0x1414;  // Basic Render Driver, remote/indirect display
@@ -84,20 +88,57 @@ struct Adapter {
     bool integrated = false;
 };
 
-GpuVendor vendor_of(UINT id) {
-    switch (id) {
-        case 0x10DE: return GpuVendor::Nvidia;
-        case 0x1002:
-        case 0x1022: return GpuVendor::Amd;
-        case 0x8086: return GpuVendor::Intel;
-        default: return GpuVendor::Other;
-    }
+uint64_t luid_key(const LUID& l) {
+    return (static_cast<uint64_t>(static_cast<uint32_t>(l.HighPart)) << 32) | l.LowPart;
+}
+
+// LUID -> DXCore IsIntegrated for every adapter DXCore reports it for. dxcore.dll
+// is loaded at runtime from System32 (absent before Windows 10 2004): missing DLL,
+// entry point or property -> empty map / no entry, and the caller falls back to
+// guess_integrated. All COM objects are released before the DLL is freed.
+std::unordered_map<uint64_t, bool> dxcore_integrated_by_luid() {
+    std::unordered_map<uint64_t, bool> out;
+    HMODULE dll = LoadLibraryExW(L"dxcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dll) return out;
+    using CreateFactoryFn = HRESULT(WINAPI*)(REFIID, void**);
+    const auto create =
+        reinterpret_cast<CreateFactoryFn>(reinterpret_cast<void*>(GetProcAddress(dll, "DXCoreCreateAdapterFactory")));
+    if (create) {
+        Microsoft::WRL::ComPtr<IDXCoreAdapterFactory> factory;
+        if (SUCCEEDED(create(__uuidof(IDXCoreAdapterFactory), reinterpret_cast<void**>(factory.GetAddressOf())))) {
+            // Both attribute lists are merged for coverage.
+            for (const GUID& attr : {DXCORE_ADAPTER_ATTRIBUTE_D3D12_CORE_COMPUTE, DXCORE_ADAPTER_ATTRIBUTE_D3D11_GRAPHICS}) {
+                Microsoft::WRL::ComPtr<IDXCoreAdapterList> list;
+                if (FAILED(factory->CreateAdapterList(1, &attr, __uuidof(IDXCoreAdapterList),
+                                                      reinterpret_cast<void**>(list.GetAddressOf()))))
+                    continue;
+                const uint32_t n = list->GetAdapterCount();
+                for (uint32_t i = 0; i < n; ++i) {
+                    Microsoft::WRL::ComPtr<IDXCoreAdapter> a;
+                    if (FAILED(list->GetAdapter(i, __uuidof(IDXCoreAdapter), reinterpret_cast<void**>(a.GetAddressOf()))))
+                        continue;
+                    if (!a->IsPropertySupported(DXCoreAdapterProperty::InstanceLuid) ||
+                        !a->IsPropertySupported(DXCoreAdapterProperty::IsIntegrated))
+                        continue;
+                    LUID luid{};
+                    bool integrated = false;
+                    if (SUCCEEDED(a->GetProperty(DXCoreAdapterProperty::InstanceLuid, sizeof(luid), &luid)) &&
+                        SUCCEEDED(a->GetProperty(DXCoreAdapterProperty::IsIntegrated, sizeof(integrated), &integrated)))
+                        out.emplace(luid_key(luid), integrated);
+                }
+            }
+        }
+    }  // every ComPtr released here, before the DLL goes away
+    FreeLibrary(dll);
+    return out;
 }
 
 // Hardware adapters in DXGI order, software/Microsoft adapters and duplicate LUIDs
-// skipped, then stably reordered: discrete first, integrated after.
+// skipped, then stably reordered: discrete first, integrated after (DXCore's
+// IsIntegrated when available, else the dedicated-memory heuristic).
 std::vector<Adapter> enumerate_adapters() {
     std::vector<Adapter> out;
+    const auto dxcore = dxcore_integrated_by_luid();
     IDXGIFactory1* factory = nullptr;
     if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))))
         return out;
@@ -107,15 +148,16 @@ std::vector<Adapter> enumerate_adapters() {
         const bool ok = SUCCEEDED(a->GetDesc1(&d));
         a->Release();
         if (!ok || (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || d.VendorId == kVendorMicrosoft) continue;
-        const uint64_t luid =
-            (static_cast<uint64_t>(static_cast<uint32_t>(d.AdapterLuid.HighPart)) << 32) | d.AdapterLuid.LowPart;
+        const uint64_t luid = luid_key(d.AdapterLuid);
         if (std::any_of(out.begin(), out.end(), [&](const Adapter& x) { return x.luid == luid; })) continue;
         Adapter ad;
         ad.name = wide_to_utf8(d.Description);
         ad.luid = luid;
-        ad.vendor = vendor_of(d.VendorId);
+        ad.vendor = d.VendorId > 0xFFFF ? GpuVendor::Other : vendor_from_pci(static_cast<uint16_t>(d.VendorId));
         ad.dedicated = d.DedicatedVideoMemory;
-        ad.integrated = ad.dedicated < kGiB && ad.vendor != GpuVendor::Nvidia;
+        const auto dx = dxcore.find(luid);
+        ad.integrated = resolve_integrated(dx == dxcore.end() ? std::nullopt : std::optional<bool>(dx->second),
+                                           ad.vendor, ad.dedicated);
         out.push_back(std::move(ad));
     }
     factory->Release();

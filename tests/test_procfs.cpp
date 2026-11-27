@@ -1,0 +1,260 @@
+#include <doctest/doctest.h>
+
+#include "collect/procfs.hpp"
+
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <string>
+
+using namespace gp::procfs;
+
+namespace {
+
+constexpr const char* kStat16 = R"(cpu  1000 10 500 8000 200 30 20 5 0 0
+cpu0 100 1 50 500 10 2 1 1 0 0
+cpu1 100 1 50 500 10 2 1 1 0 0
+cpu2 100 1 50 500 10 2 1 1 0 0
+cpu3 100 1 50 500 10 2 1 1 0 0
+cpu4 100 1 50 500 10 2 1 1 0 0
+cpu5 100 1 50 500 10 2 1 1 0 0
+cpu6 100 1 50 500 10 2 1 1 0 0
+cpu7 100 1 50 500 10 2 1 1 0 0
+cpu8 100 1 50 500 10 2 1 1 0 0
+cpu9 100 1 50 500 10 2 1 1 0 0
+cpu10 100 1 50 500 10 2 1 1 0 0
+cpu11 100 1 50 500 10 2 1 1 0 0
+cpu12 100 1 50 500 10 2 1 1 0 0
+cpu13 100 1 50 500 10 2 1 1 0 0
+cpu14 100 1 50 500 10 2 1 1 0 0
+cpu15 100 1 50 500 10 2 1 1 0 0
+intr 123456 0 0 0
+ctxt 987654
+btime 1700000000
+processes 4242
+procs_running 2
+procs_blocked 0
+softirq 1 2 3
+)";
+
+// cpu2 offline: only cpu0, cpu1, cpu3 listed.
+constexpr const char* kStatSparse = "cpu  30 0 30 300 0 0 0 0 0 0\r\n"
+                                    "cpu0 10 0 10 100 0 0 0 0 0 0\r\n"
+                                    "cpu1 10 0 10 100 0 0 0 0 0 0\r\n"
+                                    "cpu3 10 0 10 100 0 0 0 0 0 0\r\n"
+                                    "intr 1\r\n";
+
+constexpr const char* kCpuinfoRyzen = R"(processor	: 0
+vendor_id	: AuthenticAMD
+cpu family	: 25
+model		: 68
+model name	: AMD Ryzen 7 7735HS with Radeon Graphics
+stepping	: 1
+
+processor	: 1
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen 7 7735HS with Radeon Graphics
+)";
+
+constexpr const char* kCpuinfoPi = R"(processor	: 0
+BogoMIPS	: 108.00
+Features	: fp asimd evtstrm crc32 cpuid
+CPU implementer	: 0x41
+CPU part	: 0xd08
+
+Hardware	: BCM2835
+Revision	: c03111
+Serial		: 100000001234abcd
+Model		: Raspberry Pi 4 Model B Rev 1.1
+)";
+
+constexpr const char* kMeminfo = R"(MemTotal:       16000000 kB
+MemFree:         2000000 kB
+MemAvailable:    8000000 kB
+Buffers:          100000 kB
+Cached:          3000000 kB
+SwapCached:            0 kB
+SReclaimable:     500000 kB
+SwapTotal:       4000000 kB
+SwapFree:        3000000 kB
+)";
+
+constexpr const char* kMounts = R"(sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0
+proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
+tmpfs /run tmpfs rw,nosuid,nodev,size=1600000k 0 0
+/dev/nvme0n1p2 / btrfs rw,relatime,subvol=/@ 0 0
+/dev/nvme0n1p2 /home btrfs rw,relatime,subvol=/@home 0 0
+/dev/nvme0n1p1 /boot/efi vfat rw,relatime 0 0
+/dev/sda1 /media/x/My\040Disk exfat rw,nosuid,nodev 0 0
+/dev/sdb1 /mnt/Диск ext4 rw,relatime 0 0
+/dev/loop0 /snap/core/1 squashfs ro,nodev 0 0
+/dev/loop1 /snap/core/2 ext4 ro,nodev 0 0
+drvfs /mnt/c 9p rw,noatime 0 0
+garbage
+)";
+
+constexpr const char* kDiskstats = R"( 259       0 nvme0n1 100 0 4096 50 200 0 8192 100 0 150 150 0 0 0 0
+ 259       2 nvme0n1p2 10 0 2048 5 20 0 4096 10 0 15 15 0 0 0 0
+   7       0 loop0 1 0 2 0 0 0 0 0 0 0 0
+short line
+)";
+
+constexpr const char* kNetDev =
+    R"(Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:  123456     100    0    0    0     0          0         0   123456     100    0    0    0     0       0          0
+wlp2s0: 987654321  5000    0    0    0     0          0         0 12345678   4000    0    0    0     0       0          0
+)";
+
+constexpr const char* kRoute = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+                               "docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n"
+                               "wlp2s0\t00000000\t0100A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n"
+                               "eth0\t00000000\t0100A8C0\t0003\t0\t0\t700\t00000000\t0\t0\t0\n";
+
+constexpr const char* kPciIds = "# comment line\n"
+                                "10de  NVIDIA Corporation\n"
+                                "\t1681  Some NVIDIA thing\n"
+                                "1002  Advanced Micro Devices, Inc. [AMD/ATI]\n"
+                                "\t1638  Cezanne [Radeon Vega Series / Radeon Vega Mobile Series]\n"
+                                "\t\t1681  1638  Subdevice should be ignored\n"
+                                "\t1681  Rembrandt [Radeon 680M]  \r\n"
+                                "1022  Advanced Micro Devices, Inc. [AMD]\n";
+
+}  // namespace
+
+TEST_CASE("procfs: parse_proc_stat 16 cores") {
+    auto v = parse_proc_stat(kStat16);
+    REQUIRE(v.size() == 17);
+    // busy = user+nice+system+irq+softirq+steal = 1000+10+500+30+20+5
+    CHECK(v[0].busy == 1565);
+    CHECK(v[0].total == 1565 + 8000 + 200);
+    CHECK(v[1].busy == 100 + 1 + 50 + 2 + 1 + 1);
+    CHECK(v[1].total == v[1].busy + 510);
+}
+
+TEST_CASE("procfs: parse_proc_stat with offline cpu and CRLF") {
+    auto v = parse_proc_stat(kStatSparse);
+    REQUIRE(v.size() == 4);
+    CHECK(v[0].busy == 60);
+    CHECK(v[3].total == 120);
+}
+
+TEST_CASE("procfs: parse_proc_stat tolerates garbage") {
+    CHECK(parse_proc_stat("").empty());
+    CHECK(parse_proc_stat("cpu x y z\nhello\n").empty());
+}
+
+TEST_CASE("procfs: busy_fraction") {
+    CHECK(busy_fraction({100, 200}, {150, 300}) == doctest::Approx(0.5));
+    CHECK(busy_fraction({100, 300}, {50, 200}) == 0);  // total went backwards
+    CHECK(busy_fraction({100, 200}, {100, 200}) == 0);
+    CHECK(busy_fraction({100, 200}, {400, 300}) == 1.0);  // clamped
+    CHECK(busy_fraction({100, 200}, {50, 300}) == 0.0);   // busy backwards, clamped
+}
+
+TEST_CASE("procfs: parse_cpu_model") {
+    CHECK(parse_cpu_model(kCpuinfoRyzen) == "AMD Ryzen 7 7735HS with Radeon Graphics");
+    CHECK(parse_cpu_model(kCpuinfoPi) == "Raspberry Pi 4 Model B Rev 1.1");
+    CHECK(parse_cpu_model("Hardware\t: BCM2835\n") == "BCM2835");
+    CHECK(parse_cpu_model("").empty());
+}
+
+TEST_CASE("procfs: parse_meminfo") {
+    auto m = parse_meminfo(kMeminfo);
+    CHECK(m.total == 16000000ull * 1024);
+    CHECK(m.available == 8000000ull * 1024);
+    CHECK(m.cached == (3000000ull + 500000ull) * 1024);
+    CHECK(m.swap_total == 4000000ull * 1024);
+    CHECK(m.swap_free == 3000000ull * 1024);
+}
+
+TEST_CASE("procfs: parse_mounts decodes escapes") {
+    auto all = parse_mounts(kMounts);
+    REQUIRE(all.size() == 11);
+    CHECK(all[6].mount == "/media/x/My Disk");
+    CHECK(all[7].mount == "/mnt/Диск");
+    auto esc = parse_mounts("a /x\\011y\\134z\\012 ext4 rw 0 0\n");
+    REQUIRE(esc.size() == 1);
+    CHECK(esc[0].mount == "/x\ty\\z\n");
+}
+
+TEST_CASE("procfs: real_mounts filters and dedupes") {
+    auto r = real_mounts(parse_mounts(kMounts));
+    REQUIRE(r.size() == 4);
+    CHECK(r[0].device == "/dev/nvme0n1p2");
+    CHECK(r[0].mount == "/");
+    CHECK(r[1].mount == "/boot/efi");
+    CHECK(r[2].mount == "/media/x/My Disk");
+    CHECK(r[3].mount == "/mnt/Диск");
+
+    // shortest wins even if listed later
+    auto r2 = real_mounts({{"/dev/a", "/home", "btrfs"}, {"/dev/a", "/", "btrfs"}});
+    REQUIRE(r2.size() == 1);
+    CHECK(r2[0].mount == "/");
+}
+
+TEST_CASE("procfs: parse_diskstats") {
+    auto d = parse_diskstats(kDiskstats);
+    REQUIRE(d.count("nvme0n1p2") == 1);
+    CHECK(d["nvme0n1p2"].read_bytes == 1048576);
+    CHECK(d["nvme0n1p2"].write_bytes == 4096ull * 512);
+    CHECK(d.count("short") == 0);
+    CHECK(d.size() == 3);
+}
+
+TEST_CASE("procfs: parse_net_dev") {
+    auto n = parse_net_dev(kNetDev);
+    REQUIRE(n.count("wlp2s0") == 1);
+    CHECK(n["wlp2s0"].rx == 987654321);
+    CHECK(n["wlp2s0"].tx == 12345678);
+    CHECK(n["lo"].rx == 123456);
+    CHECK(n.size() == 2);
+}
+
+TEST_CASE("procfs: default_route_iface") {
+    CHECK(default_route_iface(kRoute) == std::optional<std::string>("wlp2s0"));
+    CHECK_FALSE(default_route_iface("Iface\tDestination\n").has_value());
+}
+
+TEST_CASE("procfs: parse_uptime") {
+    CHECK(parse_uptime("12345.67 1.0") == 12345);
+    CHECK(parse_uptime("") == 0);
+}
+
+TEST_CASE("procfs: pci_ids_lookup") {
+    CHECK(pci_ids_lookup(kPciIds, 0x1002, 0x1681) == std::optional<std::string>("Rembrandt [Radeon 680M]"));
+    CHECK(pci_ids_lookup(kPciIds, 0x10DE, 0x1681) == std::optional<std::string>("Some NVIDIA thing"));
+    CHECK_FALSE(pci_ids_lookup(kPciIds, 0x1002, 0x9999).has_value());
+    CHECK_FALSE(pci_ids_lookup(kPciIds, 0x1022, 0x1681).has_value());
+}
+
+TEST_CASE("procfs: trim, read_file and read_u64") {
+    CHECK(trim("  54000\r\n") == "54000");
+    CHECK(trim(" \t\n").empty());
+
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("gpulse_procfs_" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    auto put = [&](const char* name, const std::string& text) { std::ofstream(dir / name, std::ios::binary) << text; };
+    put("dec", "54000\n");
+    put("hex", "0x10de\n");
+    put("neg", "-5\n");
+    put("junk", "12ab\n");
+    put("empty", "");
+    put("big", std::string(10000, 'x'));
+
+    std::string buf;
+    CHECK(read_file(dir / "big", buf));
+    CHECK(buf.size() == 10000);
+    CHECK(!read_file(dir / "missing", buf));
+    CHECK(buf.empty());
+    CHECK(read_u64(dir / "dec", buf) == 54000u);
+    CHECK(read_u64(dir / "hex", buf, 16) == 0x10DEu);
+    CHECK(!read_u64(dir / "neg", buf).has_value());
+    CHECK(!read_u64(dir / "junk", buf).has_value());
+    CHECK(!read_u64(dir / "empty", buf).has_value());
+    CHECK(!read_u64(dir / "missing", buf).has_value());
+
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}

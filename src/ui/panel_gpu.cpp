@@ -12,14 +12,13 @@ namespace gp {
 
 std::vector<std::size_t> gpu_order(const Config& cfg, const Snapshot& snap) {
     const std::size_t n = snap.gpus.size();
-    std::size_t primary = 0;
-    if (cfg.gpu.empty() || cfg.gpu == "auto") {  // first discrete GPU, else the first one
-        for (std::size_t i = 0; i < n; ++i)
-            if (!snap.gpus[i].integrated) {
-                primary = i;
-                break;
-            }
-    } else {
+    std::size_t primary = 0;  // auto: first discrete GPU, else the first one
+    for (std::size_t i = 0; i < n; ++i)
+        if (!snap.gpus[i].integrated) {
+            primary = i;
+            break;
+        }
+    if (!cfg.gpu.empty() && cfg.gpu != "auto") {  // an index in range wins; otherwise auto
         std::size_t idx = 0;
         const char* b = cfg.gpu.data();
         const char* e = b + cfg.gpu.size();
@@ -69,11 +68,6 @@ struct GaugeRow {
     const Gradient* g;
     std::string value;
 };
-
-std::string temp_text(double c, Config::TempUnit u) {
-    if (u == Config::TempUnit::F) return std::to_string(pu::js_round(c * 9 / 5 + 32)) + "°F";
-    return std::to_string(pu::js_round(c)) + "°C";
-}
 
 std::string bottom_label(const GpuSample& g) {
     std::string out;
@@ -138,7 +132,7 @@ void draw_gpu(DrawCtx& c, Rect r) {
         gauges.push_back({"VRAM", used / tot, &t.vram, pu::fixed(used, 1) + "/" + pu::fixed(tot, 1) + "G"});
     }
     if (g.temp_c)
-        gauges.push_back({"TEMP", (*g.temp_c - 30) / 60, &t.temp, temp_text(*g.temp_c, c.cfg.temp_unit)});
+        gauges.push_back({"TEMP", (*g.temp_c - 30) / 60, &t.temp, pu::temp_text(*g.temp_c, c.cfg.temp_unit)});
     if (g.power_w) {  // scale: the board's enforced limit when known, else 80 W
         const double scale = g.power_limit_w && *g.power_limit_w > 0 ? *g.power_limit_w : 80.0;
         gauges.push_back({"PWR", *g.power_w / scale, &t.pwr, pu::fixed(*g.power_w, 1) + " W"});

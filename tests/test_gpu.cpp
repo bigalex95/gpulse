@@ -126,6 +126,171 @@ TEST_CASE("gpu: nvml_active ignores idle contexts and sub-floor utilisation") {
     CHECK(gp::nvml_active(0, 0.0, true));      // a process holds dedicated memory on it
 }
 
+TEST_CASE("gpu: guess_integrated") {
+    constexpr uint64_t kMiB = 1024ull * 1024;
+    CHECK(gp::guess_integrated(gp::GpuVendor::Amd, 512 * kMiB));
+    CHECK(!gp::guess_integrated(gp::GpuVendor::Nvidia, 512 * kMiB));
+    CHECK(gp::guess_integrated(gp::GpuVendor::Intel, 0));
+    CHECK(!gp::guess_integrated(gp::GpuVendor::Amd, 8192 * kMiB));
+    CHECK(!gp::guess_integrated(gp::GpuVendor::Amd, 1024 * kMiB));  // exactly 1 GiB: discrete
+}
+
+TEST_CASE("gpu: resolve_integrated prefers the DXCore flag") {
+    constexpr uint64_t kMiB = 1024ull * 1024;
+    // UMA carve-out: a 680M reporting 4 GiB "dedicated" is still integrated.
+    CHECK(gp::resolve_integrated(true, gp::GpuVendor::Amd, 4096 * kMiB));
+    CHECK(!gp::resolve_integrated(false, gp::GpuVendor::Amd, 256 * kMiB));
+    // No DXCore answer (pre-2004 Windows, property unsupported): heuristic.
+    CHECK(gp::resolve_integrated(std::nullopt, gp::GpuVendor::Amd, 256 * kMiB));
+    CHECK(!gp::resolve_integrated(std::nullopt, gp::GpuVendor::Nvidia, 256 * kMiB));
+}
+
+TEST_CASE("gpu: vendor_from_pci") {
+    CHECK(gp::vendor_from_pci(0x10DE) == gp::GpuVendor::Nvidia);
+    CHECK(gp::vendor_from_pci(0x1002) == gp::GpuVendor::Amd);
+    CHECK(gp::vendor_from_pci(0x8086) == gp::GpuVendor::Intel);
+    CHECK(gp::vendor_from_pci(0x106B) == gp::GpuVendor::Apple);
+    CHECK(gp::vendor_from_pci(0x1234) == gp::GpuVendor::Other);
+}
+
+TEST_CASE("gpu: vendor_from_name") {
+    CHECK(gp::vendor_from_name("Apple M2 Pro") == gp::GpuVendor::Apple);
+    CHECK(gp::vendor_from_name("AMD Radeon Pro 5500M") == gp::GpuVendor::Amd);
+    CHECK(gp::vendor_from_name("Radeon Pro 560X") == gp::GpuVendor::Amd);
+    CHECK(gp::vendor_from_name("Intel(R) UHD Graphics 630") == gp::GpuVendor::Intel);
+    CHECK(gp::vendor_from_name("Intel Iris Plus Graphics") == gp::GpuVendor::Intel);
+    CHECK(gp::vendor_from_name("NVIDIA GeForce GT 750M") == gp::GpuVendor::Nvidia);
+    CHECK(gp::vendor_from_name("GeForce GTX 680") == gp::GpuVendor::Nvidia);
+    CHECK(gp::vendor_from_name("GPU") == gp::GpuVendor::Other);
+    CHECK(gp::vendor_from_name("") == gp::GpuVendor::Other);
+}
+
+TEST_CASE("gpu: apply_accel_stats on an Apple GPU") {
+    gp::GpuSample g;
+    g.vendor = gp::GpuVendor::Apple;
+    g.integrated = true;
+    gp::apply_accel_stats(g, 37, 512ll << 20, 999, 8192);
+    REQUIRE(g.util.has_value());
+    CHECK(*g.util == doctest::Approx(0.37));
+    REQUIRE(g.shared_used.has_value());
+    CHECK(*g.shared_used == (512ull << 20));
+    CHECK(!g.vram_used.has_value());  // unified memory: no VRAM
+    CHECK(!g.vram_total.has_value());
+}
+
+TEST_CASE("gpu: apply_accel_stats on a discrete AMD GPU") {
+    gp::GpuSample g;
+    g.vendor = gp::GpuVendor::Amd;
+    gp::apply_accel_stats(g, 5, 123, 1ll << 30, 4096);
+    CHECK(*g.util == doctest::Approx(0.05));
+    REQUIRE(g.vram_used.has_value());
+    CHECK(*g.vram_used == (1ull << 30));
+    REQUIRE(g.vram_total.has_value());
+    CHECK(*g.vram_total == 4096ull * 1024 * 1024);
+    CHECK(!g.shared_used.has_value());
+}
+
+TEST_CASE("gpu: apply_accel_stats clamps and hides missing or invalid values") {
+    gp::GpuSample g;
+    g.vendor = gp::GpuVendor::Amd;
+    gp::apply_accel_stats(g, 150, std::nullopt, 8ll << 30, 4096);
+    CHECK(*g.util == 1.0);
+    CHECK(*g.vram_used == *g.vram_total);  // used never exceeds total
+
+    gp::GpuSample h;
+    h.vendor = gp::GpuVendor::Amd;
+    gp::apply_accel_stats(h, -3, std::nullopt, -1, 0);
+    CHECK(*h.util == 0.0);
+    CHECK(!h.vram_used.has_value());   // negative: invalid
+    CHECK(!h.vram_total.has_value());  // 0 MB: unknown
+
+    gp::GpuSample a;
+    a.vendor = gp::GpuVendor::Apple;
+    a.integrated = true;
+    gp::apply_accel_stats(a, std::nullopt, -5, std::nullopt, std::nullopt);
+    CHECK(!a.util.has_value());
+    CHECK(!a.shared_used.has_value());
+
+    // An Intel iGPU on an Intel Mac: system memory in use is shared memory.
+    gp::GpuSample i;
+    i.vendor = gp::GpuVendor::Intel;
+    i.integrated = true;
+    gp::apply_accel_stats(i, 10, 300ll << 20, std::nullopt, std::nullopt);
+    CHECK(*i.shared_used == (300ull << 20));
+    CHECK(!i.vram_used.has_value());
+}
+
+TEST_CASE("gpu: apply_accel_stats resets stale fields") {
+    gp::GpuSample g;
+    g.vendor = gp::GpuVendor::Amd;
+    gp::apply_accel_stats(g, 50, std::nullopt, 100, 1);
+    gp::apply_accel_stats(g, std::nullopt, std::nullopt, std::nullopt, std::nullopt);
+    CHECK(!g.util.has_value());
+    CHECK(!g.vram_used.has_value());
+    CHECK(!g.vram_total.has_value());
+}
+
+TEST_CASE("gpu: linux_nvml_allowed") {
+    CHECK(!gp::linux_nvml_allowed("suspended"));
+    CHECK(!gp::linux_nvml_allowed("suspending"));
+    CHECK(!gp::linux_nvml_allowed("suspended\n"));
+    CHECK(gp::linux_nvml_allowed("active"));
+    CHECK(gp::linux_nvml_allowed("resuming"));
+    CHECK(gp::linux_nvml_allowed("unsupported"));
+    CHECK(gp::linux_nvml_allowed(""));
+}
+
+TEST_CASE("gpu: linux_dgpu_poll suspended never polls") {
+    std::optional<double> active, probe;
+    CHECK(!gp::linux_dgpu_poll("suspended", "auto", 0.0, active, probe));
+    CHECK(!gp::linux_dgpu_poll("suspending\n", "auto", 100.0, active, probe));
+    CHECK(!probe.has_value());
+    active = 99.0;  // even right after activity
+    CHECK(!gp::linux_dgpu_poll("suspended", "auto", 100.0, active, probe));
+}
+
+TEST_CASE("gpu: linux_dgpu_poll probes an idle card every 30 s") {
+    std::optional<double> active, probe;
+    CHECK(gp::linux_dgpu_poll("active", "auto\n", 0.0, active, probe));  // first probe
+    CHECK(*probe == 0.0);
+    for (double t = 1.0; t < 30.0; t += 1.0) CHECK(!gp::linux_dgpu_poll("active", "auto", t, active, probe));
+    CHECK(gp::linux_dgpu_poll("active", "auto", 30.0, active, probe));
+    CHECK(*probe == 30.0);
+    CHECK(!gp::linux_dgpu_poll("", "auto", 31.0, active, probe));
+    CHECK(gp::linux_dgpu_poll("", "auto", 70.0, active, probe, 5.0, 10.0));  // custom probe interval
+}
+
+TEST_CASE("gpu: linux_dgpu_poll holds for 5 s after activity") {
+    std::optional<double> active, probe;
+    CHECK(gp::linux_dgpu_poll("active", "auto", 0.0, active, probe));
+    active = 0.0;  // that poll showed activity
+    CHECK(gp::linux_dgpu_poll("active", "auto", 1.0, active, probe));
+    CHECK(gp::linux_dgpu_poll("active", "auto", 4.9, active, probe));
+    CHECK(!gp::linux_dgpu_poll("active", "auto", 5.0, active, probe));  // hold over, probe not due
+    CHECK(!gp::linux_dgpu_poll("active", "auto", 29.9, active, probe));
+    CHECK(gp::linux_dgpu_poll("active", "auto", 30.0, active, probe));  // probe
+    CHECK(gp::linux_dgpu_poll("active", "auto", 31.0, active, probe, 2.0, 30.0) == false);
+}
+
+TEST_CASE("gpu: linux_dgpu_poll polls every tick when runtime PM is off") {
+    // power/control "on" (runtime PM disabled) or missing: the card can never
+    // runtime-suspend, so throttling it would only blank its metrics.
+    for (const char* control : {"on\n", "on", ""}) {
+        std::optional<double> active, probe;
+        for (double t = 0.0; t < 40.0; t += 1.0) CHECK(gp::linux_dgpu_poll("active", control, t, active, probe));
+        CHECK(gp::linux_dgpu_poll("", control, 41.0, active, probe));
+        CHECK(!gp::linux_dgpu_poll("suspended", control, 42.0, active, probe));  // never while suspended
+    }
+}
+
+TEST_CASE("gpu: normalize_pci_bus_id") {
+    CHECK(gp::normalize_pci_bus_id("00000000:01:00.0") == "0000:01:00.0");
+    CHECK(gp::normalize_pci_bus_id("0000:0A:00.1") == "0000:0a:00.1");
+    CHECK(gp::normalize_pci_bus_id("0000:03:00.0\n") == "0000:03:00.0");
+    CHECK(gp::normalize_pci_bus_id("01:00.0") == "0000:01:00.0");
+    CHECK(gp::normalize_pci_bus_id("") == "");
+}
+
 TEST_CASE("gpu: process name lookup never returns blank") {
     CHECK(!gp::process_name(4).empty());  // System: protected, but never blank
 }
@@ -284,6 +449,34 @@ TEST_CASE("windows gpu collector smoke") {
         const double without = std::chrono::duration<double, std::milli>(Clock::now() - t0).count() / kN;
         std::printf("sample(s, true): %.2f ms/call | sample(s, false): %.2f ms/call\n", with_procs, without);
     }
+}
+
+// Owner's laptop (RTX 3050 Laptop + Radeon 680M): DXCore marks the 680M integrated
+// whatever UMA carve-out it reports, and the discrete RTX is listed first. Other
+// machines lack one of the two adapters and skip.
+TEST_CASE("windows gpu collector: integrated flag on RTX 3050 + Radeon 680M") {
+    auto c = gp::GpuCollector::create();
+    REQUIRE(c != nullptr);
+    gp::Snapshot s;
+    c->sample(s, false);
+    if (no_hardware_gpu(s)) return;
+    const auto find = [&](const char* needle) -> int {
+        for (std::size_t i = 0; i < s.gpus.size(); ++i)
+            if (s.gpus[i].name.find(needle) != std::string::npos) return static_cast<int>(i);
+        return -1;
+    };
+    const int radeon = find("680M");
+    const int rtx = find("RTX 3050");
+    if (radeon < 0 || rtx < 0) {
+        MESSAGE("not the RTX 3050 + Radeon 680M machine: skipped");
+        return;
+    }
+    CHECK(s.gpus[static_cast<std::size_t>(radeon)].integrated);
+    CHECK(!s.gpus[static_cast<std::size_t>(rtx)].integrated);
+    CHECK(rtx == 0);
+    if (env_set("GPULSE_PRINT_SAMPLE"))
+        for (std::size_t i = 0; i < s.gpus.size(); ++i)
+            std::printf("[%zu] %s integrated=%d\n", i, s.gpus[i].name.c_str(), s.gpus[i].integrated ? 1 : 0);
 }
 
 TEST_CASE("windows gpu collector without NVML (GPULSE_NO_NVML=1)") {

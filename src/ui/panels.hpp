@@ -44,7 +44,8 @@ void draw_footer(DrawCtx& c);  // last row
 
 // GPU indices with the primary first: Config::gpu "auto" -> the first non-integrated
 // GPU (index 0 when all are integrated), a numeric index in
-// range -> that GPU; the rest keep their order. Empty when there is no GPU.
+// range -> that GPU, anything else (e.g. an index beyond the GPU count) -> the auto
+// choice; the rest keep their order. Empty when there is no GPU.
 std::vector<std::size_t> gpu_order(const Config& cfg, const Snapshot& snap);
 
 // "NVIDIA GeForce RTX 3050 Laptop GPU" -> "GeForce RTX 3050 Laptop",

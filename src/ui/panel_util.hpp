@@ -49,6 +49,12 @@ inline std::string pad_end(std::string s, int n) {
 
 inline std::vector<double> samples(const RingBuffer<double>& rb) { return rb.last(rb.size()); }
 
+// "54°C" / "129°F" (rounded half up).
+inline std::string temp_text(double c, Config::TempUnit u) {
+    if (u == Config::TempUnit::F) return std::to_string(js_round(c * 9 / 5 + 32)) + "°F";
+    return std::to_string(js_round(c)) + "°C";
+}
+
 inline bool braille(const DrawCtx& c) { return c.cfg.graph_style == Config::GraphStyle::Braille; }
 
 }  // namespace gp::pu

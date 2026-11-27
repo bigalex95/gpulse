@@ -58,9 +58,15 @@ configure_file(src/core/app_info.hpp.in ${GPULSE_GENERATED_DIR}/app_info.hpp @ON
 file(GLOB_RECURSE GPULSE_CORE_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
 list(REMOVE_ITEM GPULSE_CORE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp)
+# Per-OS collectors/platform code (each file is also guarded by its own #if).
 if(NOT WIN32)
-    # Windows-only collectors/platform code (files are also #ifdef _WIN32 guarded).
     list(FILTER GPULSE_CORE_SOURCES EXCLUDE REGEX "/src/(collect|platform)/win/|_win\\.cpp$")
+endif()
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(FILTER GPULSE_CORE_SOURCES EXCLUDE REGEX "/src/collect/linux/|_linux\\.cpp$")
+endif()
+if(NOT APPLE)
+    list(FILTER GPULSE_CORE_SOURCES EXCLUDE REGEX "/src/collect/mac/|_mac\\.cpp$")
 endif()
 
 add_library(gpulse_core STATIC ${GPULSE_CORE_SOURCES})
@@ -75,6 +81,9 @@ if(WIN32)
 else()
     target_link_libraries(gpulse_core PUBLIC ${CMAKE_DL_LIBS})  # NVML via dlopen
 endif()
+if(APPLE)
+    target_link_libraries(gpulse_core PUBLIC "-framework IOKit" "-framework CoreFoundation")
+endif()
 
 # ---------------------------------------------------------------------------
 # gpulse executable
@@ -88,6 +97,10 @@ if(WIN32)
     set_property(SOURCE ${GPULSE_GENERATED_DIR}/gpulse.rc APPEND PROPERTY OBJECT_DEPENDS ${GPULSE_ICON_FILE})
 endif()
 target_link_libraries(gpulse PRIVATE gpulse_core gpulse_options)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # Release binary runs on any glibc distro without a matching libstdc++.
+    target_link_options(gpulse PRIVATE -static-libstdc++ -static-libgcc)
+endif()
 set_target_properties(gpulse PROPERTIES OUTPUT_NAME ${APP_NAME})
 
 # ---------------------------------------------------------------------------

@@ -12,10 +12,12 @@
 
 namespace {
 
+#ifdef _WIN32
 std::string read_file(const std::filesystem::path& p) {
     std::ifstream in(p, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
+#endif
 
 bool contains(const std::string& s, const std::string& part) {
     return s.find(part) != std::string::npos;

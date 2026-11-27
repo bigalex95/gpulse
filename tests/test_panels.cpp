@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "collect/demo.hpp"
@@ -307,6 +308,23 @@ TEST_CASE("panels: config gpu index picks the primary") {
     CHECK(p.row_text(radeon).find("┤²gpu├") != std::string::npos);
 }
 
+TEST_CASE("panels: out-of-range gpu index falls back to the auto choice") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 5);
+    REQUIRE(snap.gpus.size() == 2);
+    std::swap(snap.gpus[0], snap.gpus[1]);  // [0] Radeon 680M (integrated), [1] GeForce
+    REQUIRE(snap.gpus[0].integrated);
+    REQUIRE_FALSE(snap.gpus[1].integrated);
+    gp::Config cfg;
+    cfg.gpu = "7";
+    CHECK(gp::gpu_order(cfg, snap) == std::vector<std::size_t>{1, 0});  // discrete, not 0
+    const gp::Painter p = render(170, 45, snap, hist, cfg);
+    const int geforce = row_of(p, "GeForce RTX 3050");
+    REQUIRE(geforce >= 0);
+    CHECK(p.row_text(geforce).find("┤²gpu├") != std::string::npos);
+}
+
 TEST_CASE("panels: footer shows hidden panels and warnings") {
     gp::DemoCollector demo(1);
     gp::History hist;
@@ -361,4 +379,107 @@ TEST_CASE("panels: render dumps (GPULSE_RENDER_DIR)") {
                           std::ios::binary);
         out << p.text() << '\n';
     }
+}
+
+TEST_CASE("panels: cpu temperature in the cpu title, hidden when absent") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 5);
+    snap.cpu.temp_c = 54;
+    gp::Painter p = render(170, 45, snap, hist);
+    int y = row_of(p, "54°C");
+    REQUIRE(y >= 0);
+    CHECK(p.row_text(y).find("cpu") != std::string::npos);
+
+    gp::Config cfg;
+    cfg.temp_unit = gp::Config::TempUnit::F;
+    p = render(170, 45, snap, hist, cfg);
+    y = row_of(p, "129°F");
+    REQUIRE(y >= 0);
+    CHECK(p.row_text(y).find("cpu") != std::string::npos);
+
+    snap.cpu.temp_c.reset();
+    p = render(170, 45, snap, hist);
+    y = row_of(p, " GHz");  // the cpu title row
+    REQUIRE(y >= 0);
+    CHECK(p.row_text(y).find("°") == std::string::npos);
+}
+
+namespace {
+gp::DiskSample disk(const char* name, double used_gib, double total_gib) {
+    gp::DiskSample d;
+    d.name = name;
+    d.used = static_cast<uint64_t>(used_gib * 1024 * 1024 * 1024);
+    d.total = static_cast<uint64_t>(total_gib * 1024 * 1024 * 1024);
+    return d;
+}
+}  // namespace
+
+TEST_CASE("panels: disk labels use the last mount path component") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 5);
+    snap.disks = {disk("/", 10, 100), disk("/home", 20, 200), disk("/mnt/backup", 30, 300)};
+    gp::Painter p = render(120, 32, snap, hist);
+    for (const char* label : {"home ", "backup "}) CHECK_MESSAGE(row_of(p, label) >= 0, label);
+    const int root = row_of(p, "10/100G");
+    REQUIRE(root >= 0);
+    CHECK(p.row_text(root).find(" /  ") != std::string::npos);
+    CHECK(row_of(p, "/mn") < 0);
+
+    snap.disks = {disk("/", 10, 100), disk("/media/a-very-long-volume-name", 40, 400)};
+    p = render(120, 32, snap, hist);
+    CHECK(row_of(p, "a-very-… ") >= 0);  // capped at 8 glyphs (utf8_truncate ellipsis)
+    CHECK(row_of(p, "a-very-l") < 0);
+}
+
+namespace {
+// First column >= from on row y where the cells spell `ascii`, -1 when none.
+int col_of(const gp::Painter& p, int y, const std::string& ascii, int from = 0) {
+    for (int x = from; x + static_cast<int>(ascii.size()) <= p.cols(); ++x) {
+        bool ok = true;
+        for (std::size_t i = 0; ok && i < ascii.size(); ++i) ok = p.at(x + static_cast<int>(i), y).glyph == std::string(1, ascii[i]);
+        if (ok) return x;
+    }
+    return -1;
+}
+// First column >= from on row y holding glyph `g`, -1 when none.
+int glyph_col(const gp::Painter& p, int y, const std::string& g, int from) {
+    for (int x = from; x < p.cols(); ++x)
+        if (p.at(x, y).glyph == g) return x;
+    return -1;
+}
+}  // namespace
+
+TEST_CASE("panels: disk read/write sub-row aligns with the label column") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 5);
+    // {label, label column width}: the column fits the longest label + 1, min 4.
+    for (const auto& [name, label, label_w] :
+         {std::tuple{"C:", "C:", 4}, std::tuple{"/mnt/backup", "backup", 7}}) {
+        gp::DiskSample d = disk(name, 30, 300);
+        d.read_bps = 1e6;
+        d.write_bps = 2e6;
+        snap.disks = {d};
+        const gp::Painter p = render(170, 60, snap, hist);
+        const int gauge = row_of(p, "30/300G");
+        REQUIRE_MESSAGE(gauge >= 0, name);
+        const int lx = col_of(p, gauge, std::string(label) + " ");
+        REQUIRE_MESSAGE(lx >= 0, name);
+        const int sub = gauge + 1;
+        CHECK_MESSAGE(glyph_col(p, sub, "▼", lx) == lx + label_w, name);  // under the gauge start
+        CHECK_MESSAGE(col_of(p, sub, "read ", lx) == lx + label_w + 2, name);
+        CHECK_MESSAGE(glyph_col(p, sub, "▲", lx) == lx + label_w + 17, name);
+        CHECK_MESSAGE(col_of(p, sub, "write ", lx) == lx + label_w + 19, name);
+    }
+}
+
+TEST_CASE("panels: windows drive labels keep the 4-cell column") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 5);
+    snap.disks = {disk("C:", 10, 100), disk("D:", 20, 200)};
+    const gp::Painter p = render(120, 32, snap, hist);
+    for (const char* label : {"C:  ■", "D:  ■"}) CHECK_MESSAGE(row_of(p, label) >= 0, label);
 }

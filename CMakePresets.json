@@ -16,11 +16,23 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/unix",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "macos",
+      "displayName": "macOS (Ninja, Release, universal)",
+      "inherits": "unix",
+      "binaryDir": "${sourceDir}/build/macos",
+      "cacheVariables": {
+        "CMAKE_OSX_ARCHITECTURES": "arm64;x86_64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "11.0"
+      },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
     }
   ],
   "buildPresets": [
     { "name": "win", "configurePreset": "win", "configuration": "Release" },
-    { "name": "unix", "configurePreset": "unix" }
+    { "name": "unix", "configurePreset": "unix" },
+    { "name": "macos", "configurePreset": "macos" }
   ],
   "testPresets": [
     {
@@ -32,6 +44,11 @@
     {
       "name": "unix",
       "configurePreset": "unix",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "macos",
+      "configurePreset": "macos",
       "output": { "outputOnFailure": true }
     }
   ]
