@@ -27,7 +27,8 @@ std::string make_wt_fragment(const std::filesystem::path& exe, int font_size);
 // is only supported on Windows and returns 1.
 int install_shortcut(int font_size);
 
-// --uninstall-shortcut: removes the fragment and the shortcut; missing files are fine.
+// --uninstall-shortcut: removes the fragment and the shortcut; missing files are fine
+// ("nothing to remove" when neither exists). Exit 1 when the locations are unknown.
 int uninstall_shortcut();
 
 #ifdef _WIN32

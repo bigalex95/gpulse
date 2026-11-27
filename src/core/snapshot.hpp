@@ -48,17 +48,17 @@ struct GpuSample {
 };
 
 struct GpuProc {
-    uint32_t pid;
+    uint32_t pid = 0;
     std::string name;
-    int gpu_index;
+    int gpu_index = 0;
     std::string engine;
-    double util;
+    double util = 0;
     std::optional<uint64_t> vram;
 };
 
 struct BatterySample {
-    int percent;
-    bool charging;
+    int percent = 0;
+    bool charging = false;
 };
 
 struct Snapshot {

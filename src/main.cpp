@@ -98,8 +98,11 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    // Empty when there is no --config and no config dir (%APPDATA% / HOME unset):
+    // defaults are used and nothing is read or written (never into the CWD).
     const std::filesystem::path cfg_path = cli.config ? *cli.config : gp::config_file();
-    gp::ConfigLoad load = gp::load_config_file(cfg_path);
+    gp::ConfigLoad load = cfg_path.empty() ? gp::ConfigLoad{} : gp::load_config_file(cfg_path);
+    if (cfg_path.empty()) load.warnings.push_back("config dir unavailable");
     if (cli.uninstall_shortcut) return gp::uninstall_shortcut();
     if (cli.install_shortcut) {
         for (const std::string& w : load.warnings) std::cerr << gp::kAppName << ": " << w << '\n';
@@ -109,10 +112,12 @@ int main(int argc, char** argv) {
     // First run: write the defaults so the file exists to edit (before CLI overrides,
     // which apply to this run only).
     std::error_code ec;
-    if (!std::filesystem::exists(cfg_path, ec) && !ec && !gp::save_config_file(cfg_path, load.cfg))
+    if (!cfg_path.empty() && !std::filesystem::exists(cfg_path, ec) && !ec &&
+        !gp::save_config_file(cfg_path, load.cfg))
         warnings.push_back("config: cannot create the config file");
-    std::vector<gp::Theme> themes =
-        gp::merge_themes(gp::load_user_themes(gp::config_dir() / "themes", &warnings));
+    const std::filesystem::path cfg_dir = gp::config_dir();
+    std::vector<gp::Theme> themes = gp::merge_themes(
+        cfg_dir.empty() ? std::vector<gp::Theme>{} : gp::load_user_themes(cfg_dir / "themes", &warnings));
     const gp::Config on_disk = load.cfg;
     gp::Config cfg = load.cfg;
     gp::apply_overrides(cli, cfg, themes, warnings);

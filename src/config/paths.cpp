@@ -13,7 +13,7 @@ std::filesystem::path app_name() { return std::filesystem::path(std::string(kApp
 
 std::filesystem::path config_dir() {
 #ifdef _WIN32
-    // _wgetenv keeps non-ASCII user profile paths intact.
+    // The wide environment (_wdupenv_s) keeps non-ASCII user profile paths intact.
     wchar_t* appdata = nullptr;
     size_t len = 0;
     if (_wdupenv_s(&appdata, &len, L"APPDATA") == 0 && appdata) {
@@ -27,11 +27,13 @@ std::filesystem::path config_dir() {
     if (const char* home = std::getenv("HOME"); home && *home)
         return std::filesystem::path(home) / ".config" / app_name();
 #endif
-    return app_name();
+    return {};  // never a relative dir: that would write into the current directory
 }
 
 std::filesystem::path config_file() {
-    return config_dir() / (std::string(kAppName) + ".conf");
+    const std::filesystem::path dir = config_dir();
+    if (dir.empty()) return {};
+    return dir / (std::string(kAppName) + ".conf");
 }
 
 }  // namespace gp

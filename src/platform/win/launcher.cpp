@@ -160,6 +160,7 @@ int install_shortcut_at(const LauncherPaths& paths, const fs::path& exe, int fon
     {
         std::ofstream f(paths.fragment_file, std::ios::binary | std::ios::trunc);
         f << make_wt_fragment(exe, font_size) << '\n';  // UTF-8, no BOM
+        f.close();  // flush first: a failed final write shows up only here
         if (!f) {
             out << kAppName << ": cannot write " << to_utf8(paths.fragment_file) << '\n';
             return 1;
@@ -175,6 +176,14 @@ int install_shortcut_at(const LauncherPaths& paths, const fs::path& exe, int fon
     fs::create_directories(paths.shortcut.parent_path(), ec);
     if (!create_link(paths.shortcut, target, args, exe, exe.parent_path(), desc)) {
         out << kAppName << ": cannot create " << to_utf8(paths.shortcut) << '\n';
+        // Do not leave half an install: the profile without its shortcut.
+        if (fs::remove(paths.fragment_file, ec)) {
+            fs::remove(paths.fragment_file.parent_path(), ec);  // only if empty
+            out << kAppName << ": removed " << to_utf8(paths.fragment_file) << " again\n";
+        } else {
+            out << kAppName << ": cannot remove " << to_utf8(paths.fragment_file)
+                << "; delete it by hand\n";
+        }
         return 1;
     }
 
@@ -193,22 +202,29 @@ int install_shortcut_at(const LauncherPaths& paths, const fs::path& exe, int fon
 }
 
 int uninstall_shortcut_at(const LauncherPaths& paths, std::ostream& out) {
+    if (paths.fragment_file.empty() || paths.shortcut.empty()) {
+        out << kAppName << ": cannot find %LOCALAPPDATA%/%APPDATA%\n";
+        return 1;
+    }
     int rc = 0;
+    bool removed = false;
     auto remove = [&](const fs::path& p) {
-        if (p.empty()) return;
         std::error_code ec;
-        if (fs::remove(p, ec)) out << "Removed " << to_utf8(p) << '\n';
-        else if (ec) {
+        if (fs::remove(p, ec)) {
+            out << "Removed " << to_utf8(p) << '\n';
+            removed = true;
+        } else if (ec) {
             out << kAppName << ": cannot remove " << to_utf8(p) << ": " << ec.message() << '\n';
             rc = 1;
         }
     };
     remove(paths.fragment_file);
-    if (!paths.fragment_file.empty()) {
+    {
         std::error_code ec;
         fs::remove(paths.fragment_file.parent_path(), ec);  // only if empty; errors ignored
     }
     remove(paths.shortcut);
+    if (!removed && rc == 0) out << "Nothing to remove: no " << kAppName << " shortcut or profile.\n";
     return rc;
 }
 

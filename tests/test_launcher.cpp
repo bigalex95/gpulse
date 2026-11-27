@@ -121,8 +121,10 @@ TEST_CASE("launcher: install and uninstall into a temp directory") {
     CHECK_FALSE(fs::exists(paths.fragment_file));
     CHECK_FALSE(fs::exists(paths.fragment_file.parent_path()));
     CHECK_FALSE(fs::exists(paths.shortcut));
-    // Missing files are ignored.
-    CHECK(gp::detail::uninstall_shortcut_at(paths, out) == 0);
+    // Missing files are ignored, and said so.
+    std::ostringstream none;
+    CHECK(gp::detail::uninstall_shortcut_at(paths, none) == 0);
+    CHECK(contains(none.str(), "Nothing to remove"));
 
     // wt.exe present: no console-font note.
     fs::create_directories(paths.wt_exe.parent_path());
@@ -134,6 +136,32 @@ TEST_CASE("launcher: install and uninstall into a temp directory") {
     CHECK(gp::detail::uninstall_shortcut_at(paths, out2) == 0);
 
     fs::remove_all(base, ec);
+}
+
+TEST_CASE("launcher: failed shortcut removes the profile again") {
+    namespace fs = std::filesystem;
+    const fs::path base = fs::temp_directory_path() / "gpulse_launcher_fail_test";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base);
+    std::ofstream(base / "blocker") << "a file, not a directory";
+
+    gp::detail::LauncherPaths paths;
+    paths.fragment_file = base / "Fragments" / "app" / "app.json";
+    paths.shortcut = base / "blocker" / "app.lnk";  // parent is a file: cannot be created
+    paths.wt_exe = base / "no-wt" / "wt.exe";
+    std::ostringstream out;
+    CHECK(gp::detail::install_shortcut_at(paths, base / "app.exe", 11, out) == 1);
+    CHECK(contains(out.str(), "cannot create"));
+    CHECK(contains(out.str(), "removed"));
+    CHECK_FALSE(fs::exists(paths.fragment_file));
+    fs::remove_all(base, ec);
+}
+
+TEST_CASE("launcher: uninstall without %LOCALAPPDATA%/%APPDATA% is an error") {
+    std::ostringstream out;
+    CHECK(gp::detail::uninstall_shortcut_at({}, out) == 1);
+    CHECK(contains(out.str(), "%LOCALAPPDATA%"));
 }
 
 #endif

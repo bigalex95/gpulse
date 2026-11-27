@@ -93,7 +93,5 @@ set_target_properties(gpulse PROPERTIES OUTPUT_NAME ${APP_NAME})
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
-include(CTest)
-if(BUILD_TESTING)
-    add_subdirectory(tests)
-endif()
+enable_testing()
+add_subdirectory(tests)

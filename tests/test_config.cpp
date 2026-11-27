@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -149,6 +150,22 @@ TEST_CASE("paths: config_file is <config_dir>/<APP_NAME>.conf") {
     CHECK(dir.filename() == std::filesystem::path(std::string(gp::kAppName)));
     CHECK(gp::config_file() == dir / (std::string(gp::kAppName) + ".conf"));
 }
+
+#ifdef _WIN32
+TEST_CASE("paths: no APPDATA gives an empty path, never a relative dir") {
+    char* old = nullptr;
+    std::size_t len = 0;
+    const bool had = _dupenv_s(&old, &len, "APPDATA") == 0 && old != nullptr;
+    const std::string saved = had ? old : "";
+    std::free(old);
+    _putenv_s("APPDATA", "");  // unset
+    const auto dir = gp::config_dir();
+    const auto file = gp::config_file();
+    if (had) _putenv_s("APPDATA", saved.c_str());
+    CHECK(dir.empty());
+    CHECK(file.empty());
+}
+#endif
 
 TEST_CASE("save_config_file then load_config_file returns the saved config") {
     namespace fs = std::filesystem;

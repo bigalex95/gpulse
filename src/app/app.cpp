@@ -167,6 +167,7 @@ int run_app(Config cfg, std::filesystem::path cfg_path, Sampler::Source source,
             switch (f) {
                 case Effect::Quit: screen.Exit(); break;
                 case Effect::SaveConfig:
+                    if (cfg_path.empty()) break;  // no config dir: footer already says so
                     disk = merge_changes(std::move(disk), before, cfg);
                     if (!save_config_file(cfg_path, disk) && !save_failed) {
                         save_failed = true;
@@ -180,7 +181,7 @@ int run_app(Config cfg, std::filesystem::path cfg_path, Sampler::Source source,
                     sampler.set_interval(std::chrono::milliseconds(cfg.interval_ms));
                     break;
                 case Effect::None:
-                case Effect::Redraw: break;
+                case Effect::Redraw: break;  // FTXUI redraws after every handled event
             }
         }
         return !fx.empty();
