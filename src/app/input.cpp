@@ -116,6 +116,21 @@ Fx options_key(const KeyEvent& ev, Config& cfg, UiState& ui,
 
 }  // namespace
 
+Config merge_changes(Config disk, const Config& before, const Config& after) {
+    auto take = [&](auto member) {
+        if (before.*member != after.*member) disk.*member = after.*member;
+    };
+    take(&Config::theme);
+    take(&Config::interval_ms);
+    take(&Config::visible);
+    take(&Config::panel_order);
+    take(&Config::graph_style);
+    take(&Config::temp_unit);
+    take(&Config::gpu);
+    take(&Config::font_size);
+    return disk;
+}
+
 std::vector<Effect> apply_key(const KeyEvent& ev, Config& cfg, UiState& ui,
                               const std::vector<std::string>& theme_names) {
     if (ui.options_open) return options_key(ev, cfg, ui, theme_names);

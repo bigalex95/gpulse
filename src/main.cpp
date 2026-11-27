@@ -61,11 +61,13 @@ int main(int argc, char** argv) {
         warnings.push_back("config: cannot create the config file");
     std::vector<gp::Theme> themes =
         gp::merge_themes(gp::load_user_themes(gp::config_dir() / "themes", &warnings));
-    gp::apply_overrides(cli, load.cfg, themes, warnings);
+    const gp::Config on_disk = load.cfg;
+    gp::Config cfg = load.cfg;
+    gp::apply_overrides(cli, cfg, themes, warnings);
 
     // Real collectors arrive in later tasks; until then every run shows demo data.
     gp::DemoCollector demo;
     demo.set_scenario(cli.demo.value_or("work"));
-    return gp::run_app(load.cfg, cfg_path, [&demo] { return demo.sample(); }, std::move(themes),
-                       std::move(warnings));
+    return gp::run_app(cfg, cfg_path, [&demo] { return demo.sample(); }, std::move(themes),
+                       std::move(warnings), on_disk);
 }

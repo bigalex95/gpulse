@@ -177,6 +177,34 @@ TEST_CASE("apply_key: options rows") {
     CHECK(lines[gp::kOptGpu].value == "1");
 }
 
+TEST_CASE("merge_changes: saves only what the key changed") {
+    Config disk;  // on-disk: aurora, 1000 ms
+    Config live = disk;
+    live.theme = "btop";      // --theme btop (this run only)
+    live.interval_ms = 250;   // --interval 250 (this run only)
+    UiState ui;
+
+    Config before = live;
+    auto fx = gp::apply_key(ch('3'), live, ui, kThemes);
+    REQUIRE(has(fx, Effect::SaveConfig));
+    disk = gp::merge_changes(disk, before, live);
+    CHECK_FALSE(shown(disk, PanelId::Mem));
+    CHECK(disk.theme == "aurora");
+    CHECK(disk.interval_ms == 1000);
+
+    // A setting the user does change in-app is taken from the live config.
+    before = live;
+    gp::apply_key(ch('-'), live, ui, kThemes);
+    disk = gp::merge_changes(disk, before, live);
+    CHECK(disk.interval_ms == 500);
+    CHECK(disk.theme == "aurora");
+    before = live;
+    gp::apply_key(ch('t'), live, ui, kThemes);
+    disk = gp::merge_changes(disk, before, live);
+    CHECK(disk.theme == "nord");
+    CHECK_FALSE(shown(disk, PanelId::Mem));
+}
+
 TEST_CASE("apply_key: quit, selection and unknown keys") {
     Config cfg;
     UiState ui;

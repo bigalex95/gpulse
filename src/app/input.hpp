@@ -26,4 +26,9 @@ enum class Effect { None, Redraw, Quit, SaveConfig, RestartTimer };
 std::vector<Effect> apply_key(const KeyEvent& ev, Config& cfg, UiState& ui,
                               const std::vector<std::string>& theme_names);
 
+// Returns `disk` with every field that differs between `before` and `after` taken
+// from `after`. Used for SaveConfig so one-run CLI overrides and fallbacks held in
+// the live Config are not written unless the user changed that setting.
+Config merge_changes(Config disk, const Config& before, const Config& after);
+
 }  // namespace gp

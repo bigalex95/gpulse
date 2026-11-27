@@ -99,7 +99,14 @@ TEST_CASE("cli: flags") {
     CHECK_FALSE(gp::parse_cli({"--bogus"}).error.empty());
     CHECK_FALSE(gp::parse_cli({"--demo", "space"}).error.empty());
     CHECK_FALSE(gp::parse_cli({"--interval"}).error.empty());
-    CHECK_FALSE(gp::parse_cli({"--interval", "fast"}).error.empty());
+    CHECK_FALSE(gp::parse_cli({"--theme", "--interval", "500"}).error.empty());
+    CHECK_FALSE(gp::parse_cli({"--interval", "--demo"}).error.empty());
+    CHECK_FALSE(gp::parse_cli({"--config", "--help"}).error.empty());
+    o = gp::parse_cli({"--interval", "fast"});
+    CHECK(o.error.empty());
+    CHECK_FALSE(o.interval_ms);
+    CHECK(o.bad_interval == "fast");
+    CHECK(gp::parse_cli({"--interval", "-5"}).interval_ms == -5);  // clamped later
     CHECK(gp::parse_cli({"--help"}).help);
     CHECK(gp::parse_cli({"--version"}).version);
 }
@@ -122,6 +129,14 @@ TEST_CASE("cli: overrides clamp and fall back with warnings") {
     CHECK(cfg.interval_ms == 5000);
     CHECK(cfg.theme == "aurora");
     CHECK(w.size() == 2);
+
+    cfg = {};
+    cfg.interval_ms = 2000;
+    w.clear();
+    gp::apply_overrides(gp::parse_cli({"--interval", "fast"}), cfg, themes, w);
+    CHECK(cfg.interval_ms == 2000);
+    REQUIRE(w.size() == 1);
+    CHECK(w[0] == "--interval: fast is not a number, using 2000");
 
     cfg = {};
     cfg.theme = "missing";

@@ -27,7 +27,7 @@ CliOptions parse_cli(const std::vector<std::string>& args) {
         const std::string& a = args[i];
         const bool has_value = i + 1 < args.size();
         auto value = [&]() -> const std::string* {
-            if (!has_value) {
+            if (!has_value || args[i + 1].rfind("--", 0) == 0) {
                 fail(a + " needs a value");
                 return nullptr;
             }
@@ -51,7 +51,7 @@ CliOptions parse_cli(const std::vector<std::string>& args) {
             if (const auto* v = value()) {
                 int ms = 0;
                 if (parse_int(*v, ms)) o.interval_ms = ms;
-                else fail("--interval: '" + *v + "' is not a number");
+                else o.bad_interval = *v;
             }
         } else if (a == "--config") {
             if (const auto* v = value()) o.config = std::filesystem::path(*v);  // argv code page
@@ -75,6 +75,9 @@ std::vector<Theme> merge_themes(std::vector<Theme> user) {
 
 void apply_overrides(const CliOptions& cli, Config& cfg, const std::vector<Theme>& themes,
                      std::vector<std::string>& warnings) {
+    if (cli.bad_interval)
+        warnings.push_back("--interval: " + *cli.bad_interval + " is not a number, using " +
+                           std::to_string(cfg.interval_ms));
     if (cli.interval_ms) {
         const int ms = std::clamp(*cli.interval_ms, 250, 5000);
         if (ms != *cli.interval_ms)

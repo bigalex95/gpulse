@@ -25,7 +25,7 @@ constexpr KeyInfo kKeys[] = {
     {"panel_order", "# Panel order in one-column mode, space separated"},
     {"graph_style", "# Graph style: braille or block"},
     {"temp_unit", "# Temperature unit: c or f"},
-    {"gpu", "# GPU to show: auto or an adapter name"},
+    {"gpu", "# GPU to show: auto or adapter index (0, 1, ...)"},
     {"font_size", "# Font size used by --install-shortcut (6-32)"},
 };
 

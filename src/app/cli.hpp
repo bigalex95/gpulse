@@ -15,12 +15,14 @@ struct CliOptions {
     std::optional<std::string> demo;  // scenario; "--demo" alone -> "work"
     std::optional<std::string> theme;
     std::optional<int> interval_ms;
+    std::optional<std::string> bad_interval;  // non-numeric --interval value (warning)
     std::optional<std::filesystem::path> config;
     std::string error;  // non-empty: unknown flag or bad value (print help, exit 2)
 };
 
 // Flags: --demo [idle|work|game|ml], --theme NAME, --interval MS, --config PATH,
-// --version, --help (-h).
+// --version, --help (-h). A missing value or one starting with "--" is an error;
+// a non-numeric --interval is not (apply_overrides warns and keeps the config value).
 CliOptions parse_cli(const std::vector<std::string>& args);
 
 // Built-in themes followed by user themes; a user theme with a built-in name
@@ -28,7 +30,7 @@ CliOptions parse_cli(const std::vector<std::string>& args);
 std::vector<Theme> merge_themes(std::vector<Theme> user);
 
 // Applies CLI overrides (this run only) and validates cfg.theme against `themes`.
-// --interval outside 250-5000 is clamped; an unknown theme (config or --theme)
+// --interval outside 250-5000 is clamped, a non-numeric one ignored; an unknown theme (config or --theme)
 // falls back to aurora. Each problem appends a warning.
 void apply_overrides(const CliOptions& cli, Config& cfg, const std::vector<Theme>& themes,
                      std::vector<std::string>& warnings);

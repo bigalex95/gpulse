@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <csignal>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -130,10 +131,30 @@ private:
     std::thread thread_;  // last: starts after every other member is initialised
 };
 
+void ignore_signal(int) {}
+
+// Installs ignore_signal for `sig` and restores the previous handler on scope exit.
+class SignalGuard {
+public:
+    explicit SignalGuard(int sig) : sig_(sig), old_(std::signal(sig, ignore_signal)) {}
+    ~SignalGuard() {
+        if (old_ != SIG_ERR) std::signal(sig_, old_);
+    }
+    SignalGuard(const SignalGuard&) = delete;
+    SignalGuard& operator=(const SignalGuard&) = delete;
+
+private:
+    int sig_;
+    void (*old_)(int);
+};
+
 }  // namespace
 
 int run_app(Config cfg, std::filesystem::path cfg_path, std::function<Snapshot()> sample,
-            std::vector<Theme> themes, std::vector<std::string> warnings) {
+            std::vector<Theme> themes, std::vector<std::string> warnings,
+            std::optional<Config> on_disk) {
+    Config disk = on_disk.value_or(cfg);
+    const ftxui::Event tick = ftxui::Event::Special("gpulse-tick");
     if (themes.empty()) themes = builtin_themes();
     std::vector<std::string> names;
     for (const Theme& t : themes) names.push_back(t.name);
@@ -166,7 +187,7 @@ int run_app(Config cfg, std::filesystem::path cfg_path, std::function<Snapshot()
 
     std::unique_ptr<Ticker> ticker;
     auto root = ftxui::CatchEvent(renderer, [&](ftxui::Event e) {
-        if (e == ftxui::Event::Custom) {
+        if (e == tick) {
             snap = sample();
             hist.push(snap);
             ++ui.tick;
@@ -175,12 +196,14 @@ int run_app(Config cfg, std::filesystem::path cfg_path, std::function<Snapshot()
         }
         const KeyEvent k = to_key(e);
         if (k.key == Key::Other) return false;  // Ctrl+C etc. stay with FTXUI
+        const Config before = cfg;
         const auto fx = apply_key(k, cfg, ui, names);
         for (Effect f : fx) {
             switch (f) {
                 case Effect::Quit: screen.Exit(); break;
                 case Effect::SaveConfig:
-                    if (!save_config_file(cfg_path, cfg) && !save_failed) {
+                    disk = merge_changes(std::move(disk), before, cfg);
+                    if (!save_config_file(cfg_path, disk) && !save_failed) {
                         save_failed = true;
                         const std::u8string u8 = cfg_path.u8string();
                         ui.warnings.insert(ui.warnings.begin(),
@@ -199,7 +222,13 @@ int run_app(Config cfg, std::filesystem::path cfg_path, std::function<Snapshot()
     });
 
     ticker = std::make_unique<Ticker>(cfg.interval_ms,
-                                      [&screen] { screen.PostEvent(ftxui::Event::Custom); });
+                                      [&screen, tick] { screen.PostEvent(tick); });
+
+    // FTXUI records Ctrl+C/SIGTERM, ends the loop, then (App::Internal::PostMain)
+    // restores the handler it found at Install and re-raises the signal. With the
+    // CRT default that would kill the process inside Loop(); a no-op handler makes
+    // the re-raise harmless so Loop() returns and we shut down normally.
+    const SignalGuard sigint(SIGINT), sigterm(SIGTERM);
     screen.Loop(root);
     ticker->stop();  // joined before `screen` is destroyed
     return 0;
