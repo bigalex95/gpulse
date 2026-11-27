@@ -58,6 +58,10 @@ configure_file(src/core/app_info.hpp.in ${GPULSE_GENERATED_DIR}/app_info.hpp @ON
 file(GLOB_RECURSE GPULSE_CORE_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
 list(REMOVE_ITEM GPULSE_CORE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp)
+if(NOT WIN32)
+    # Windows-only collectors/platform code (files are also #ifdef _WIN32 guarded).
+    list(FILTER GPULSE_CORE_SOURCES EXCLUDE REGEX "/src/(collect|platform)/win/")
+endif()
 
 add_library(gpulse_core STATIC ${GPULSE_CORE_SOURCES})
 target_include_directories(gpulse_core PUBLIC
@@ -66,6 +70,9 @@ target_include_directories(gpulse_core PUBLIC
 target_link_libraries(gpulse_core
     PUBLIC ftxui::screen ftxui::dom ftxui::component
     PRIVATE gpulse_options)
+if(WIN32)
+    target_link_libraries(gpulse_core PUBLIC pdh iphlpapi psapi advapi32)
+endif()
 
 # ---------------------------------------------------------------------------
 # gpulse executable
