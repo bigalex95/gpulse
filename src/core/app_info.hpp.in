@@ -1,0 +1,8 @@
+#pragma once
+
+#include <string_view>
+
+namespace gp {
+inline constexpr std::string_view kAppName = "@APP_NAME@";
+inline constexpr std::string_view kVersion = "@PROJECT_VERSION@";
+} // namespace gp
