@@ -126,6 +126,41 @@ TEST_CASE("gpu: nvml_active ignores idle contexts and sub-floor utilisation") {
     CHECK(gp::nvml_active(0, 0.0, true));      // a process holds dedicated memory on it
 }
 
+TEST_CASE("gpu: guess_integrated") {
+    constexpr uint64_t kMiB = 1024ull * 1024;
+    CHECK(gp::guess_integrated(gp::GpuVendor::Amd, 512 * kMiB));
+    CHECK(!gp::guess_integrated(gp::GpuVendor::Nvidia, 512 * kMiB));
+    CHECK(gp::guess_integrated(gp::GpuVendor::Intel, 0));
+    CHECK(!gp::guess_integrated(gp::GpuVendor::Amd, 8192 * kMiB));
+    CHECK(!gp::guess_integrated(gp::GpuVendor::Amd, 1024 * kMiB));  // exactly 1 GiB: discrete
+}
+
+TEST_CASE("gpu: vendor_from_pci") {
+    CHECK(gp::vendor_from_pci(0x10DE) == gp::GpuVendor::Nvidia);
+    CHECK(gp::vendor_from_pci(0x1002) == gp::GpuVendor::Amd);
+    CHECK(gp::vendor_from_pci(0x8086) == gp::GpuVendor::Intel);
+    CHECK(gp::vendor_from_pci(0x106B) == gp::GpuVendor::Apple);
+    CHECK(gp::vendor_from_pci(0x1234) == gp::GpuVendor::Other);
+}
+
+TEST_CASE("gpu: linux_nvml_allowed") {
+    CHECK(!gp::linux_nvml_allowed("suspended"));
+    CHECK(!gp::linux_nvml_allowed("suspending"));
+    CHECK(!gp::linux_nvml_allowed("suspended\n"));
+    CHECK(gp::linux_nvml_allowed("active"));
+    CHECK(gp::linux_nvml_allowed("resuming"));
+    CHECK(gp::linux_nvml_allowed("unsupported"));
+    CHECK(gp::linux_nvml_allowed(""));
+}
+
+TEST_CASE("gpu: normalize_pci_bus_id") {
+    CHECK(gp::normalize_pci_bus_id("00000000:01:00.0") == "0000:01:00.0");
+    CHECK(gp::normalize_pci_bus_id("0000:0A:00.1") == "0000:0a:00.1");
+    CHECK(gp::normalize_pci_bus_id("0000:03:00.0\n") == "0000:03:00.0");
+    CHECK(gp::normalize_pci_bus_id("01:00.0") == "0000:01:00.0");
+    CHECK(gp::normalize_pci_bus_id("") == "");
+}
+
 TEST_CASE("gpu: process name lookup never returns blank") {
     CHECK(!gp::process_name(4).empty());  // System: protected, but never blank
 }

@@ -71,7 +71,6 @@ std::string process_name(uint32_t pid) {
 
 namespace {
 
-constexpr uint64_t kGiB = 1024ull * 1024 * 1024;
 constexpr uint64_t kProcMinVram = 32ull * 1024 * 1024;
 constexpr double kProcMinUtil = 0.001;
 constexpr UINT kVendorMicrosoft = 0x1414;  // Basic Render Driver, remote/indirect display
@@ -115,7 +114,7 @@ std::vector<Adapter> enumerate_adapters() {
         ad.luid = luid;
         ad.vendor = vendor_of(d.VendorId);
         ad.dedicated = d.DedicatedVideoMemory;
-        ad.integrated = ad.dedicated < kGiB && ad.vendor != GpuVendor::Nvidia;
+        ad.integrated = guess_integrated(ad.vendor, ad.dedicated);
         out.push_back(std::move(ad));
     }
     factory->Release();

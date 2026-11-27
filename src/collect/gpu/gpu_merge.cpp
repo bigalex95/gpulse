@@ -103,4 +103,46 @@ bool nvml_active(uint64_t adapter_dedicated, double adapter_util, bool proc_dedi
     return adapter_dedicated > 0 || adapter_util >= kNvmlActiveUtil || proc_dedicated_on_luid;
 }
 
+bool guess_integrated(GpuVendor vendor, uint64_t dedicated_bytes) {
+    constexpr uint64_t kGiB = 1024ull * 1024 * 1024;
+    return dedicated_bytes < kGiB && vendor != GpuVendor::Nvidia;
+}
+
+GpuVendor vendor_from_pci(uint16_t vendor_id) {
+    switch (vendor_id) {
+        case 0x10DE: return GpuVendor::Nvidia;
+        case 0x1002:
+        case 0x1022: return GpuVendor::Amd;
+        case 0x8086: return GpuVendor::Intel;
+        case 0x106B: return GpuVendor::Apple;
+        default: return GpuVendor::Other;
+    }
+}
+
+namespace {
+std::string_view trim_ws(std::string_view s) {
+    const auto b = s.find_first_not_of(" \t\r\n");
+    if (b == std::string_view::npos) return {};
+    return s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);
+}
+}  // namespace
+
+bool linux_nvml_allowed(std::string_view runtime_status) {
+    const std::string_view s = trim_ws(runtime_status);
+    return s != "suspended" && s != "suspending";
+}
+
+std::string normalize_pci_bus_id(std::string_view id) {
+    id = trim_ws(id);
+    if (id.empty()) return {};
+    std::string out(id);
+    for (char& c : out)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    const auto first = out.find(':');
+    if (first == std::string::npos) return out;
+    if (out.find(':', first + 1) == std::string::npos) return "0000:" + out;  // "bb:dd.f"
+    if (first > 4) out.erase(0, first - 4);
+    return out;
+}
+
 }  // namespace gp

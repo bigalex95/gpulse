@@ -7,6 +7,8 @@
 #include <utility>
 #include <vector>
 
+#include "core/snapshot.hpp"
+
 namespace gp {
 
 // Portable parsing/aggregation of the Windows PDH GPU counters
@@ -56,5 +58,20 @@ inline constexpr double kNvmlActiveUtil = 0.005;
 // kNvmlActiveUtil, or a process holding dedicated memory on its LUID. Idle
 // contexts (0 B, 0 %) that dwm/System keep on every adapter do not count.
 bool nvml_active(uint64_t adapter_dedicated, double adapter_util, bool proc_dedicated_on_luid);
+
+// Integrated-GPU heuristic: less than 1 GiB of dedicated memory and not NVIDIA.
+bool guess_integrated(GpuVendor vendor, uint64_t dedicated_bytes);
+
+// PCI vendor id -> vendor (0x10DE NVIDIA, 0x1002/0x1022 AMD, 0x8086 Intel, 0x106B Apple).
+GpuVendor vendor_from_pci(uint16_t vendor_id);
+
+// Linux: may a device with this sysfs power/runtime_status be queried (NVML,
+// amdgpu sysfs metrics)? False only for "suspended"/"suspending": querying would
+// wake a runtime-suspended dGPU. Missing file ("") or "unsupported" -> true.
+bool linux_nvml_allowed(std::string_view runtime_status);
+
+// Lowercase "dddd:bb:dd.f": NVML's 8-digit domain cut to its last 4 digits, a
+// missing domain becomes "0000", surrounding whitespace trimmed.
+std::string normalize_pci_bus_id(std::string_view id);
 
 }  // namespace gp

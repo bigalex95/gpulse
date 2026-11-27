@@ -8,6 +8,9 @@
 
 #ifdef __linux__
 #include <filesystem>
+#include <functional>
+
+#include "collect/gpu/nvml.hpp"
 #endif
 
 namespace gp {
@@ -41,6 +44,16 @@ public:
     virtual ~GpuCollector();
     virtual void sample(Snapshot& snap, bool include_procs) = 0;
 };
+
+#ifdef __linux__
+using NvmlLoader = std::function<std::unique_ptr<Nvml>()>;
+// Linux GPU collector over sys_root/class/drm/card*: NVIDIA via NVML (loaded by
+// load_nvml the first time an NVIDIA card is not runtime-suspended, then kept),
+// AMD via amdgpu sysfs, Intel listed by name. Suspended cards are listed without
+// metrics and never queried. Missing files hide their metrics; never throws.
+std::unique_ptr<GpuCollector> make_linux_gpu_collector(std::filesystem::path sys_root = "/sys",
+                                                       NvmlLoader load_nvml = &Nvml::load);
+#endif
 
 // Executable file name of a process ("chrome.exe"); "pid <n>" when the process is
 // gone, protected or nameless. Never empty.

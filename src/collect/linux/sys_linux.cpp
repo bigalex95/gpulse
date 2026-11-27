@@ -417,9 +417,6 @@ std::unique_ptr<SystemCollector> make_linux_system_collector(std::filesystem::pa
 
 std::unique_ptr<SystemCollector> SystemCollector::create() { return make_linux_system_collector(); }
 
-// Temporary stub so Linux links; GpuCollector::create moves to gpu_linux.cpp in Task 4.
-std::unique_ptr<GpuCollector> GpuCollector::create() { return nullptr; }
-
 std::string process_name(uint32_t pid) {
     std::string buf;
     try {
