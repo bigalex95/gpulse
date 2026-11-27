@@ -1,0 +1,609 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>gpulse — макет монитора</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05060a; color: #c9d1d9; font-family: "Segoe UI", system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  .bar { display: flex; flex-wrap: wrap; gap: 18px; align-items: center; padding: 10px 16px; font-size: 13px;
+         border-bottom: 1px solid #1b1f2a; background: #0b0d13; flex: none; }
+  .grp { display: flex; gap: 4px; align-items: center; }
+  .grp > span { color: #7d8590; margin-right: 6px; }
+  .bar button { background: #151924; color: #c9d1d9; border: 1px solid #262c3a; border-radius: 6px; padding: 4px 10px;
+                font: inherit; cursor: pointer; }
+  .bar button:hover { border-color: #3a4257; }
+  .bar button.on { background: #253055; border-color: #5b6cff; color: #fff; }
+  .hint { color: #6e7681; font-size: 12px; margin-left: auto; }
+  .stage { flex: 1; display: flex; align-items: center; justify-content: center; padding: 14px; min-height: 0; min-width: 0; }
+  .win { display: flex; flex-direction: column; border-radius: 10px; overflow: hidden;
+         box-shadow: 0 24px 70px #000c, 0 0 0 1px #232938; }
+  .tb { height: 34px; background: #1c1c1c; display: flex; align-items: flex-end; font-size: 12px; color: #ddd;
+        padding-left: 8px; gap: 8px; flex: none; }
+  .tab { background: #2b2b2b; padding: 7px 16px; border-radius: 7px 7px 0 0; display: flex; gap: 8px; align-items: center; }
+  .tab i { width: 8px; height: 8px; border-radius: 50%; background: #2ec4b6; display: inline-block; }
+  .tb .sp { flex: 1; }
+  .tb .dims { color: #777; align-self: center; margin-right: 10px; font-family: Consolas, monospace; }
+  .tb .wb { width: 42px; text-align: center; color: #aaa; align-self: center; }
+  pre#term { margin: 0; font-family: "Cascadia Mono", "Cascadia Code", Consolas, monospace; white-space: pre;
+             overflow: hidden; cursor: default; user-select: none; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <div class="grp"><span>Размер окна</span>
+    <button data-size="fit" class="on">По окну</button>
+    <button data-size="120x32">120×32</button>
+    <button data-size="170x45">170×45</button>
+    <button data-size="80x44">80×44 узкое</button>
+  </div>
+  <div class="grp"><span>Шрифт</span>
+    <button data-font="11">11</button><button data-font="13" class="on">13</button><button data-font="16">16</button>
+  </div>
+  <div class="grp"><span>Тема</span>
+    <button data-theme="aurora" class="on">Aurora</button><button data-theme="btop">btop</button><button data-theme="nord">Nord</button>
+  </div>
+  <div class="grp"><span>Нагрузка (симуляция)</span>
+    <button data-scn="idle">Простой</button><button data-scn="work" class="on">CPU-задача</button>
+    <button data-scn="game">Игра</button><button data-scn="ml">Обучение ML</button>
+  </div>
+  <div class="hint">Всё в окне нарисовано символами, как будет в терминале. Клавиши: 1–5 панели · t тема · +/− частота · ↑↓ выбор</div>
+</div>
+<div class="stage">
+  <div class="win">
+    <div class="tb"><div class="tab"><i></i>gpulse</div><div class="sp"></div><div class="dims" id="dims"></div>
+      <div class="wb">—</div><div class="wb">☐</div><div class="wb">✕</div></div>
+    <pre id="term"></pre>
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const term = $('#term');
+
+/* ---------------- themes ---------------- */
+const THEMES = {
+  aurora: {
+    bg:'#0a0d14', fg:'#c5cde0', dim:'#5c6680', faint:'#1c2232', title:'#ffffff', sel:'#1e2844', accent:'#7af0c1',
+    border:{cpu:'#2ec4b6', gpu:'#9b5de5', mem:'#f9c74f', io:'#4cc9f0', procs:'#f15bb5'},
+    cpu:['#2ec4b6','#90f1a0','#f9c74f','#f94160'], gpu:['#4cc9f0','#7b6cff','#c77dff','#f15bb5'],
+    vram:['#5e60ce','#9b5de5','#f15bb5'], mem:['#f9c74f','#f8961e','#f94144'], cache:'#33639b',
+    temp:['#4cc9f0','#90f1a0','#f9c74f','#f94144'], pwr:['#90f1a0','#f9c74f','#f94144'],
+    net:['#4cc9f0','#5e60ce'], netUp:['#f15bb5','#f9c74f'], disk:['#2ec4b6','#f9c74f','#f94144'],
+    nv:'#76b900', amd:'#ff4d5e'
+  },
+  btop: {
+    bg:'#0c0c0c', fg:'#cccccc', dim:'#6a6a6a', faint:'#262626', title:'#eeeeee', sel:'#5a1c1c', accent:'#ff5f5f',
+    border:{cpu:'#556d59', gpu:'#6a5a8a', mem:'#6c6c4b', io:'#5c588d', procs:'#805252'},
+    cpu:['#77ca9b','#cbc06c','#dc4c4c'], gpu:['#4897d4','#5474e8','#f750ff'], vram:['#4897d4','#5474e8','#f750ff'],
+    mem:['#d9626d','#ff4769'], cache:'#2a6db3', temp:['#4897d4','#5474e8','#ff40b6'], pwr:['#77ca9b','#cbc06c','#dc4c4c'],
+    net:['#4897d4','#5474e8','#f750ff'], netUp:['#cbc06c','#dc4c4c'], disk:['#77ca9b','#cbc06c','#dc4c4c'],
+    nv:'#76b900', amd:'#e05555'
+  },
+  nord: {
+    bg:'#2e3440', fg:'#d8dee9', dim:'#7b88a1', faint:'#3b4252', title:'#eceff4', sel:'#434c5e', accent:'#88c0d0',
+    border:{cpu:'#88c0d0', gpu:'#b48ead', mem:'#ebcb8b', io:'#81a1c1', procs:'#bf616a'},
+    cpu:['#a3be8c','#ebcb8b','#d08770','#bf616a'], gpu:['#88c0d0','#81a1c1','#b48ead'], vram:['#81a1c1','#b48ead'],
+    mem:['#ebcb8b','#d08770','#bf616a'], cache:'#5e81ac', temp:['#88c0d0','#a3be8c','#ebcb8b','#bf616a'],
+    pwr:['#a3be8c','#ebcb8b','#bf616a'], net:['#88c0d0','#5e81ac'], netUp:['#b48ead','#ebcb8b'],
+    disk:['#a3be8c','#ebcb8b','#bf616a'], nv:'#a3be8c', amd:'#bf616a'
+  }
+};
+const THEME_ORDER = ['aurora','btop','nord'];
+let theme = 'aurora';
+const T = () => THEMES[theme];
+
+/* ---------------- colors ---------------- */
+const hx = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16));
+const toHex = a => '#' + a.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2,'0')).join('');
+const mix = (a, b, t) => { const A = hx(a), B = hx(b); return toHex(A.map((v,i) => v + (B[i]-v)*t)); };
+const gcache = new Map();
+function grad(stops, t) {
+  t = Math.max(0, Math.min(1, t));
+  const key = stops.join() + Math.round(t*100);
+  let c = gcache.get(key);
+  if (c) return c;
+  if (stops.length === 1) c = stops[0];
+  else { const p = t*(stops.length-1), i = Math.min(Math.floor(p), stops.length-2); c = mix(stops[i], stops[i+1], p-i); }
+  gcache.set(key, c);
+  return c;
+}
+
+/* ---------------- character screen ---------------- */
+class Scr {
+  constructor(w, h) {
+    this.w = w; this.h = h; const n = w*h;
+    this.c = new Array(n).fill(' '); this.f = new Array(n).fill(''); this.b = new Array(n).fill(''); this.bo = new Uint8Array(n);
+  }
+  put(x, y, str, fg, bg, bold) {
+    let i = 0;
+    if (y < 0 || y >= this.h) return [...str].length;
+    for (const ch of str) {
+      const xx = x + i++;
+      if (xx < 0 || xx >= this.w) continue;
+      const k = y*this.w + xx;
+      this.c[k] = ch; this.f[k] = fg || ''; if (bg !== undefined && bg !== null) this.b[k] = bg; this.bo[k] = bold ? 1 : 0;
+    }
+    return i;
+  }
+  bgRow(x, y, w, bg) { for (let i = 0; i < w; i++) { const xx = x+i; if (xx >= 0 && xx < this.w && y >= 0 && y < this.h) this.b[y*this.w+xx] = bg; } }
+  html(defFg) {
+    const esc = ch => ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch;
+    let out = '';
+    for (let y = 0; y < this.h; y++) {
+      let run = '', key = null, f = '', b = '', bo = 0;
+      const flush = () => {
+        if (!run) return;
+        out += `<span style="color:${f || defFg}${b ? ';background:' + b : ''}${bo ? ';font-weight:700' : ''}">${run}</span>`;
+        run = '';
+      };
+      for (let x = 0; x < this.w; x++) {
+        const k = y*this.w + x, kk = this.f[k] + '|' + this.b[k] + '|' + this.bo[k];
+        if (kk !== key) { flush(); key = kk; f = this.f[k]; b = this.b[k]; bo = this.bo[k]; }
+        run += esc(this.c[k]);
+      }
+      flush();
+      out += '\n';
+    }
+    return out;
+  }
+}
+const len = s => [...s].length;
+
+/* ---------------- simulated data ---------------- */
+const HIST = 500, NCORE = 16;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const last = a => a.length ? a[a.length-1] : 0;
+const push = (a, v) => { a.push(v); if (a.length > HIST) a.shift(); };
+const approach = (cur, tgt, rate, jit) => clamp(cur + (tgt-cur)*rate + (Math.random()-.5)*jit, 0, 1);
+
+const SCN = {
+  idle: {cpu:.07, j:.10, gpu:.02, vram:.35, igpu:.08, ram:14.2, down:.05, up:.02, disk:.5},
+  work: {cpu:.97, j:.05, gpu:.03, vram:.40, igpu:.10, ram:17.7, down:.10, up:.05, disk:3},
+  game: {cpu:.45, j:.20, gpu:.93, vram:4.7, igpu:.05, ram:19.6, down:.6,  up:.15, disk:8},
+  ml:   {cpu:.30, j:.12, gpu:.98, vram:5.5, igpu:.07, ram:21.2, down:1.2, up:.08, disk:40},
+};
+let scenario = 'work';
+
+const PROCS = [
+  {pid:30412, name:'python.exe',          gpu:'3050', eng:'Compute',      u:{ml:.95},                           m:{ml:5.0, def:.0}},
+  {pid:27740, name:'Unity.exe',           gpu:'3050', eng:'3D',           u:{game:.88},                         m:{game:4.2, def:0}},
+  {pid:6612,  name:'NVIDIA Overlay.exe',  gpu:'3050', eng:'3D',           u:{game:.02},                         m:{game:.12, def:.03}},
+  {pid:5120,  name:'nvcontainer.exe',     gpu:'3050', eng:'Copy',         u:{ml:.01},                           m:{def:.04}},
+  {pid:4120,  name:'dwm.exe',             gpu:'680M', eng:'3D',           u:{idle:.06, work:.07, game:.03, ml:.05}, m:{def:.31}},
+  {pid:18872, name:'chrome.exe',          gpu:'680M', eng:'Video Decode', u:{idle:.04, work:.05, ml:.03},       m:{def:.42}},
+  {pid:22184, name:'claude.exe',          gpu:'680M', eng:'3D',           u:{idle:.02, work:.03, game:.01, ml:.02}, m:{def:.18}},
+  {pid:9932,  name:'Code.exe',            gpu:'680M', eng:'3D',           u:{idle:.01, work:.02, ml:.02},       m:{def:.15}},
+  {pid:21928, name:'WindowsTerminal.exe', gpu:'680M', eng:'3D',           u:{idle:.01, work:.02, game:.01, ml:.01}, m:{def:.08}},
+  {pid:14204, name:'ms-teams.exe',        gpu:'680M', eng:'3D',           u:{idle:.01, work:.01},               m:{def:.12}},
+];
+PROCS.forEach(p => { p.cur = 0; p.mem = p.m.def || 0; });
+
+const S = {
+  tick: 0, cpu: [], cores: Array.from({length:NCORE}, () => []), coreNow: new Array(NCORE).fill(.2),
+  gpu: [], vram: [], igpu: [], memU: [], down: [], up: [],
+  freq: 3.2, vramNow: .4, temp: 48, pwr: 5, clk: 210, mclk: 405, pstate: 8,
+  ram: 17.7, cached: 13.3, commit: 31.8, swap: 1.0,
+  disk: {C:{r:0,w:0,used:357,tot:475}, D:{r:0,w:0,used:279,tot:476}},
+};
+
+function step() {
+  S.tick++;
+  const sc = SCN[scenario];
+  let tot = 0;
+  for (let i = 0; i < NCORE; i++) {
+    let tgt = sc.cpu;
+    if (scenario === 'game') tgt += (i % 8 < 4 ? .3 : -.15);
+    if (scenario === 'ml')   tgt += (i === 0 || i === 8 ? .45 : -.05);
+    if (scenario === 'idle' && Math.random() < .04) tgt += .6;
+    S.coreNow[i] = approach(S.coreNow[i], clamp(tgt,0,1), .4, sc.j);
+    push(S.cores[i], S.coreNow[i]); tot += S.coreNow[i];
+  }
+  push(S.cpu, tot/NCORE);
+  S.freq = 2.9 + (tot/NCORE)*1.6 + (Math.random()-.5)*.1;
+
+  const g = approach(last(S.gpu), sc.gpu, .35, .06); push(S.gpu, g);
+  S.vramNow = clamp(S.vramNow + (sc.vram - S.vramNow)*.15 + (Math.random()-.5)*.05, .1, 5.9); push(S.vram, S.vramNow/6);
+  S.temp += ((42 + g*36) - S.temp)*.12 + (Math.random()-.5)*.6;
+  S.pwr = Math.max(2, 3 + g*68 + (Math.random()-.5)*3);
+  S.clk = Math.round(210 + g*1530 + (Math.random()-.5)*30);
+  S.mclk = g > .1 ? 6001 : 405; S.pstate = g > .5 ? 0 : (g > .1 ? 2 : 8);
+  push(S.igpu, approach(last(S.igpu), sc.igpu, .3, .05));
+
+  S.ram = clamp(S.ram + (sc.ram - S.ram)*.08 + (Math.random()-.5)*.05, 4, 30.5);
+  S.cached = clamp(13.3 - (S.ram - 17.7)*.6, .5, 31.1 - S.ram);
+  S.commit = S.ram + 14.1; S.swap = clamp(1 + (S.ram - 17.7)*.3, .4, 13);
+  push(S.memU, S.ram/31.1);
+
+  const burst = () => Math.random() < .15 ? 5 + Math.random()*4 : .4 + Math.random();
+  push(S.down, sc.down*burst()); push(S.up, sc.up*burst());
+  for (const d of ['C','D']) {
+    const k = d === 'C' ? 1 : .6;
+    S.disk[d].r = sc.disk*k*burst(); S.disk[d].w = sc.disk*k*.5*burst();
+  }
+  for (const p of PROCS) {
+    const tgt = p.u[scenario] || 0;
+    p.cur = tgt ? approach(p.cur, tgt, .4, tgt*.15) : p.cur*.4;
+    const mt = p.m[scenario] !== undefined ? p.m[scenario] : p.m.def;
+    p.mem += (mt - p.mem)*.3;
+  }
+}
+for (let i = 0; i < 260; i++) step();
+
+/* ---------------- drawing primitives ---------------- */
+const SUP = ['','¹','²','³','⁴','⁵'];
+function box(s, r, key, title, num, right, bottom) {
+  const t = T(), c = t.border[key], {x, y, w, h} = r;
+  if (w < 6 || h < 2) return;
+  s.put(x, y, '╭' + '─'.repeat(w-2) + '╮', c);
+  for (let i = 1; i < h-1; i++) { s.put(x, y+i, '│', c); s.put(x+w-1, y+i, '│', c); }
+  s.put(x, y+h-1, '╰' + '─'.repeat(w-2) + '╯', c);
+  let px = x + 2;
+  px += s.put(px, y, '┤', c);
+  px += s.put(px, y, SUP[num], mix(c, '#ffffff', .35), null, true);
+  px += s.put(px, y, title, t.title, null, true);
+  px += s.put(px, y, '├', c);
+  const room = w - (px - x) - 4;
+  if (right && len(right) + 2 <= room) {
+    const rx = x + w - 3 - len(right);
+    s.put(rx-1, y, '┤', c); s.put(rx, y, right, t.fg); s.put(rx + len(right), y, '├', c);
+  }
+  if (bottom && len(bottom) + 6 <= w) {
+    const rx = x + w - 3 - len(bottom);
+    s.put(rx-1, y+h-1, '┤', c); s.put(rx, y+h-1, bottom, t.dim); s.put(rx + len(bottom), y+h-1, '├', c);
+  }
+}
+function meter(s, x, y, w, v, stops) {
+  const n = Math.round(clamp(v,0,1)*w), empty = T().faint;
+  for (let i = 0; i < w; i++) s.put(x+i, y, '■', i < n ? grad(stops, (i+.5)/w) : empty);
+}
+const BL = '▁▂▃▄▅▆▇█';
+function spark(s, x, y, w, data, stops, scale) {
+  const d = data.slice(-w), off = w - d.length;
+  d.forEach((v, i) => { const n = clamp(v/(scale||1), 0, 1); s.put(x+off+i, y, BL[Math.min(7, Math.floor(n*8))], grad(stops, n)); });
+}
+const BL_L = [0x01,0x02,0x04,0x40], BL_R = [0x08,0x10,0x20,0x80];
+function graph(s, x, y, w, h, data, stops, opt = {}) {
+  if (w < 1 || h < 1) return;
+  const scale = opt.scale || 1, H = h*4, n = w*2;
+  const d = data.slice(-n), off = n - d.length;
+  const val = i => { const j = i - off; return j < 0 ? 0 : clamp(d[j]/scale, 0, 1); };
+  const hgt = v => v <= 0.004 ? 0 : Math.max(1, Math.round(v*H));
+  for (let cx = 0; cx < w; cx++) {
+    const ha = hgt(val(cx*2)), hb = hgt(val(cx*2+1));
+    for (let r = 0; r < h; r++) {
+      let bits = 0;
+      for (let k = 0; k < 4; k++) {
+        const gi = r*4 + k;
+        if (opt.inv) { if (gi < ha) bits |= BL_L[k]; if (gi < hb) bits |= BL_R[k]; }
+        else { if (gi >= H-ha) bits |= BL_L[k]; if (gi >= H-hb) bits |= BL_R[k]; }
+      }
+      if (!bits) continue;
+      const level = opt.inv ? (r+.5)/h : 1 - (r+.5)/h;
+      s.put(x+cx, y+r, String.fromCharCode(0x2800 + bits), grad(stops, level));
+    }
+  }
+}
+const pct = v => (Math.round(clamp(v,0,1)*100) + '%').padStart(4);
+const gb = v => v < 1 ? Math.round(v*1024) + 'M' : v.toFixed(1) + 'G';
+const mbs = v => v < 1 ? Math.round(v*1024) + 'K/s' : v.toFixed(v < 10 ? 1 : 0) + 'M/s';
+const mbps = v => v < 1 ? Math.round(v*1000) + ' Kbps' : v.toFixed(1) + ' Mbps';
+function gauge(s, x, y, w, lab, v, stops, val, labW = 5) {
+  const t = T();
+  s.put(x, y, lab.padEnd(labW), t.fg);
+  const mw = w - labW - len(val) - 1;
+  if (mw > 2) meter(s, x+labW, y, mw, v, stops);
+  s.put(x + w - len(val), y, val, grad(stops, v), null, true);
+}
+
+/* ---------------- panels ---------------- */
+function drawCPU(s, r) {
+  const t = T();
+  box(s, r, 'cpu', 'cpu', 1, `Ryzen 7 7735HS · ${S.freq.toFixed(1)} GHz`, '16 threads');
+  const x = r.x+2, y = r.y+1, w = r.w-4, h = r.h-2;
+  if (w < 12 || h < 1) return;
+  const tot = last(S.cpu);
+  gauge(s, x, y, w, 'TOTAL', tot, t.cpu, pct(tot), 6);
+  const avail = h - 1;
+  if (avail <= 0) return;
+  let ncol = clamp(Math.floor((w+2)/26), 1, 4), crow = Math.ceil(NCORE/ncol);
+  while (avail - crow < 2 && ncol < 8 && Math.floor((w+2)/(ncol+1)) >= 14) { ncol++; crow = Math.ceil(NCORE/ncol); }
+  if (avail < crow) {                              // too small: one-line core heat strip
+    s.put(x, y+1, 'cores', t.dim);
+    for (let i = 0; i < NCORE && 6 + i*2 < w; i++) s.put(x+6+i*2, y+1, '█', grad(t.cpu, S.coreNow[i]));
+    return;
+  }
+  const gh = avail - crow;
+  if (gh >= 1) graph(s, x, y+1, w, gh, S.cpu, t.cpu);
+  const cw = Math.floor((w + 2)/ncol) - 2;
+  for (let i = 0; i < NCORE; i++) {
+    const col = Math.floor(i/crow), row = i % crow, cx = x + col*(cw+2), cy = y + 1 + gh + row;
+    const v = S.coreNow[i], vs = pct(v);
+    s.put(cx, cy, ('C' + i).padEnd(4), t.dim);
+    const sw = cw - 4 - len(vs) - 1;
+    if (sw > 0) spark(s, cx+4, cy, sw, S.cores[i], t.cpu);
+    s.put(cx + cw - len(vs), cy, vs, grad(t.cpu, v), null, true);
+  }
+}
+
+function drawGPU(s, r) {
+  const t = T();
+  box(s, r, 'gpu', 'gpu', 2, 'GeForce RTX 3050 Laptop', `P${S.pstate} · ${S.clk} / ${S.mclk} MHz`);
+  const x = r.x+2, y = r.y+1, w = r.w-4, h = r.h-2;
+  if (w < 14 || h < 1) return;
+  const g = last(S.gpu);
+  const gauges = [
+    ['GPU',  g,                  t.gpu,  pct(g)],
+    ['VRAM', S.vramNow/6,        t.vram, `${S.vramNow.toFixed(1)}/6.0G`],
+    ['TEMP', (S.temp-30)/60,     t.temp, `${Math.round(S.temp)}°C`],
+    ['PWR',  S.pwr/80,           t.pwr,  `${S.pwr.toFixed(1)} W`],
+  ];
+  const two = w >= 54, gw = two ? Math.floor((w-3)/2) : w, rows = two ? 2 : 4;
+  gauges.forEach((q, i) => {
+    const col = two ? i % 2 : 0, row = two ? Math.floor(i/2) : i;
+    if (row < h) gauge(s, x + col*(gw+3), y+row, gw, q[0], q[1], q[2], q[3]);
+  });
+  const igRows = h >= rows + 7 ? 2 : (h >= rows + 3 ? 1 : 0);
+  const gh = h - rows - igRows;
+  if (gh >= 2) {
+    const top = Math.ceil(gh/2), bot = gh - top;
+    graph(s, x, y+rows, w, top, S.gpu, t.gpu);
+    if (bot) graph(s, x, y+rows+top, w, bot, S.vram, t.vram, {inv:true});
+    s.put(x, y+rows, 'util', t.dim);
+    if (bot) s.put(x, y+rows+gh-1, 'vram', t.dim);
+  }
+  if (igRows) {
+    const iy = y + h - igRows;
+    if (igRows === 2) {
+      s.put(x, iy, '┄'.repeat(w), t.faint);
+      s.put(x+1, iy, ' Radeon 680M · iGPU ', mix(t.border.gpu, t.fg, .4));
+    }
+    const ry = y + h - 1, ig = last(S.igpu);
+    const lab = 'iGPU ', val = pct(ig), shared = '  shared 1.1G';
+    const sw = Math.min(24, Math.floor(w*.3));
+    const mw = w - len(lab) - len(val) - len(shared) - sw - 3;
+    s.put(x, ry, lab, t.fg);
+    if (mw > 2) meter(s, x+len(lab), ry, mw, ig, t.gpu);
+    s.put(x + len(lab) + Math.max(mw,0) + 1, ry, val, grad(t.gpu, ig), null, true);
+    s.put(x + len(lab) + Math.max(mw,0) + 1 + len(val), ry, shared, t.dim);
+    if (sw > 3) spark(s, x + w - sw, ry, sw, S.igpu, t.gpu);
+  }
+}
+
+function drawMem(s, r) {
+  const t = T(), TOT = 31.1;
+  box(s, r, 'mem', 'mem', 3, `${TOT} GiB`);
+  const x = r.x+2, y = r.y+1, w = r.w-4, h = r.h-2;
+  if (w < 12 || h < 1) return;
+  const used = S.ram, avail = TOT - used, cache = Math.min(S.cached, avail);
+  const uw = Math.round(used/TOT*w), cw = Math.round(cache/TOT*w);
+  for (let i = 0; i < w; i++)
+    s.put(x+i, y, '█', i < uw ? grad(t.mem, (i+.5)/w) : i < uw + cw ? t.cache : t.faint);
+  const rows = [
+    ['used',   used/TOT,       t.mem,           `${used.toFixed(1)}G`],
+    ['avail',  avail/TOT,      t.cpu,           `${avail.toFixed(1)}G`],
+    ['cache',  cache/TOT,      [t.cache, mix(t.cache, '#ffffff', .3)], `${cache.toFixed(1)}G`],
+    ['commit', S.commit/45.6,  t.mem,           `${S.commit.toFixed(1)}/45.6G`],
+    ['swap',   S.swap/13.2,    t.mem,           `${S.swap.toFixed(1)}/13.2G`],
+  ];
+  let yy = y + 1;
+  for (const q of rows) { if (yy >= y + h) break; gauge(s, x, yy++, w, q[0], q[1], q[2], q[3], 7); }
+  const gh = y + h - yy;
+  if (gh >= 2) graph(s, x, yy, w, gh, S.memU, t.mem);
+}
+
+function drawIO(s, r) {
+  const t = T();
+  box(s, r, 'io', 'io', 4, 'Wi-Fi 192.168.1.35');
+  const x = r.x+2, y = r.y+1, w = r.w-4, h = r.h-2;
+  if (w < 14 || h < 1) return;
+  let yy = y;
+  const end = y + h;
+  for (const d of ['C','D']) {
+    if (yy >= end) break;
+    const k = S.disk[d], v = k.used/k.tot, val = `${Math.round(v*100)}% ${k.used}/${k.tot}G`;
+    gauge(s, x, yy++, w, d + ':', v, t.disk, val, 4);
+    if (h >= 8 && yy < end) {
+      s.put(x+4, yy, '▼', t.net[0]); s.put(x+6, yy, ('read ' + mbs(k.r)).padEnd(14), t.fg);
+      s.put(x+21, yy, '▲', t.netUp[0]); s.put(x+23, yy, 'write ' + mbs(k.w), t.fg);
+      yy++;
+    }
+  }
+  const netRows = Math.min(2, end - yy);
+  const gh = end - yy - netRows - (netRows ? 0 : 0);
+  const dMax = Math.max(...S.down.slice(-w*2), .01), uMax = Math.max(...S.up.slice(-w*2), .01);
+  if (gh >= 3) {
+    s.put(x, yy, '┄'.repeat(w), t.faint);
+    const top = Math.ceil((gh-1)/2), bot = gh - 1 - top;
+    graph(s, x, yy+1, w, top, S.down, t.net, {scale: dMax});
+    graph(s, x, yy+1+top, w, bot, S.up, t.netUp, {scale: uMax, inv:true});
+    yy += gh;
+  }
+  const lines = [['▼', S.down, t.net, 'down'], ['▲', S.up, t.netUp, 'up']];
+  for (let i = 0; i < netRows; i++) {
+    const [ar, data, stops, lab] = lines[i], v = last(data), txt = `${lab.padEnd(5)}${mbps(v)}`;
+    s.put(x, yy, ar, stops[0], null, true); s.put(x+2, yy, txt, t.fg);
+    const sw = w - 2 - len(txt) - 2;
+    if (sw > 3 && gh < 3) spark(s, x + w - sw, yy, sw, data, stops, i ? uMax : dMax);
+    yy++;
+  }
+}
+
+let selected = 0;
+function drawProcs(s, r) {
+  const t = T();
+  const list = PROCS.filter(p => p.cur > .003 || p.mem > .05).sort((a, b) => b.cur - a.cur || b.mem - a.mem);
+  box(s, r, 'procs', 'gpu processes', 5, 'sort: gpu% ▼', `${list.length} active`);
+  const x = r.x+2, y = r.y+1, w = r.w-4, h = r.h-2;
+  if (w < 20 || h < 1) return;
+  selected = clamp(selected, 0, Math.max(0, list.length-1));
+  let eng = true, bar = true;
+  const fixed = () => 7 + 6 + (eng ? 14 : 0) + (bar ? 11 : 0) + 5 + 7;
+  if (w - fixed() < 10) eng = false;
+  if (w - fixed() < 10) bar = false;
+  const nameW = w - fixed();
+  const cols = [];
+  let cx = x;
+  const col = (id, wd, align) => { cols.push({id, x: cx, w: wd, align}); cx += wd; };
+  col('pid', 7, 'l'); col('name', nameW, 'l'); col('gpu', 6, 'l');
+  if (eng) col('eng', 14, 'l');
+  if (bar) col('bar', 11, 'l');
+  col('pct', 5, 'r'); col('mem', 7, 'r');
+  const HEAD = {pid:'PID', name:'NAME', gpu:'GPU', eng:'ENGINE', bar:'USAGE', pct:'GPU%', mem:'VRAM'};
+  for (const c of cols) {
+    const txt = HEAD[c.id];
+    s.put(c.align === 'r' ? c.x + c.w - len(txt) : c.x, y, txt, t.dim, null, true);
+  }
+  for (let i = 0; i < list.length && i + 1 < h; i++) {
+    const p = list[i], yy = y + 1 + i, sel = i === selected;
+    if (sel) s.bgRow(x-1, yy, w+2, t.sel);
+    const bg = sel ? t.sel : null;
+    for (const c of cols) {
+      let txt = '', fg = t.fg, bold = false;
+      if (c.id === 'pid') { txt = String(p.pid); fg = t.dim; }
+      if (c.id === 'name') { txt = p.name.length > c.w - 1 ? p.name.slice(0, c.w - 2) + '…' : p.name; fg = sel ? t.title : t.fg; bold = sel; }
+      if (c.id === 'gpu') { txt = p.gpu; fg = p.gpu === '3050' ? t.nv : t.amd; bold = true; }
+      if (c.id === 'eng') { txt = p.eng; fg = t.dim; }
+      if (c.id === 'bar') { meter(s, c.x, yy, 9, p.cur, t.gpu); for (let k = 0; k < 9; k++) s.b[yy*s.w + c.x + k] = bg || ''; continue; }
+      if (c.id === 'pct') { txt = pct(p.cur); fg = grad(t.gpu, p.cur); bold = true; }
+      if (c.id === 'mem') { txt = gb(p.mem); fg = t.fg; }
+      s.put(c.align === 'r' ? c.x + c.w - len(txt) : c.x, yy, txt, fg, bg, bold);
+    }
+  }
+}
+
+/* ---------------- layout ---------------- */
+const show = {cpu:true, gpu:true, mem:true, io:true, procs:true};
+function layout(W, H) {
+  const R = {}, y0 = 1, bh = H - 2;
+  if (bh < 3) return R;
+  const place = (id, r) => {
+    if (id !== 'memio') { R[id] = r; return; }
+    if (show.mem && show.io) {
+      if (r.w >= 70) { const mw = Math.round(r.w*.5); R.mem = {...r, w: mw}; R.io = {...r, x: r.x + mw, w: r.w - mw}; }
+      else { const mh = Math.round(r.h*.5); R.mem = {...r, h: mh}; R.io = {...r, y: r.y + mh, h: r.h - mh}; }
+    } else R[show.mem ? 'mem' : 'io'] = r;
+  };
+  const stack = (items, x, w) => {
+    if (!items.length || w <= 0) return;
+    const tw = items.reduce((a, b) => a + b.wt, 0);
+    let yy = y0;
+    items.forEach((it, i) => {
+      const hh = i === items.length - 1 ? y0 + bh - yy : Math.round(bh*it.wt/tw);
+      place(it.id, {x, y: yy, w, h: hh}); yy += hh;
+    });
+  };
+  const memio = show.mem || show.io;
+  if (W >= 110) {
+    const left = [], right = [];
+    if (show.cpu) left.push({id:'cpu', wt:5}); if (memio) left.push({id:'memio', wt:4});
+    if (show.gpu) right.push({id:'gpu', wt:5}); if (show.procs) right.push({id:'procs', wt:4});
+    const lw = left.length && right.length ? Math.round(W*.5) : (left.length ? W : 0);
+    stack(left, 0, lw); stack(right, lw, W - lw);
+  } else {
+    const all = [];
+    if (show.cpu) all.push({id:'cpu', wt:5}); if (show.gpu) all.push({id:'gpu', wt:5});
+    if (memio) all.push({id:'memio', wt:4}); if (show.procs) all.push({id:'procs', wt:4});
+    stack(all, 0, W);
+  }
+  return R;
+}
+
+/* ---------------- header / footer ---------------- */
+let interval = 1000;
+const t0 = Date.now();
+function drawHeader(s) {
+  const t = T(), W = s.w;
+  const on = S.tick % 2 === 0;
+  s.put(1, 0, '●', on ? t.accent : mix(t.accent, t.bg, .6));
+  s.put(3, 0, 'gpulse', t.title, null, true);
+  const now = new Date(), clock = now.toTimeString().slice(0, 8);
+  s.put(Math.floor((W - 8)/2), 0, clock, t.title, null, true);
+  const up = 101700 + Math.floor((Date.now() - t0)/1000);
+  const d = Math.floor(up/86400), hh = String(Math.floor(up%86400/3600)).padStart(2,'0'), mm = String(Math.floor(up%3600/60)).padStart(2,'0');
+  const right = [[`up ${d}d ${hh}:${mm}`, t.dim], ['  BAT ', t.dim], ['79%', t.fg], ['  ⟳ ', t.dim], [`${interval}ms`, t.fg]];
+  let rx = W - 1 - right.reduce((a, q) => a + len(q[0]), 0);
+  if (rx > 12 + 8) for (const [txt, c] of right) rx += s.put(rx, 0, txt, c);
+}
+function drawFooter(s) {
+  const t = T(), y = s.h - 1;
+  const keys = [['q','quit'], ['+/-','interval'], ['t','theme'], ['1-5','panels'], ['↑↓','select']];
+  let x = 1;
+  for (const [k, d] of keys) {
+    if (x + len(k) + len(d) + 3 > s.w) break;
+    x += s.put(x, y, k, t.accent, null, true); x += s.put(x, y, ' ' + d + '   ', t.dim);
+  }
+  const off = Object.entries(show).filter(([, v]) => !v).map(([k]) => k);
+  if (off.length) { const txt = 'hidden: ' + off.join(' '); if (x + len(txt) + 2 < s.w) s.put(s.w - len(txt) - 1, y, txt, t.dim); }
+}
+
+/* ---------------- sizing & render ---------------- */
+let CW = .6, grid = {cols: 160, rows: 44};
+const mode = {fit: true, font: 13, cols: 170, rows: 45};
+function measure() {
+  const sp = document.createElement('span');
+  sp.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;font-size:100px;font-family:"Cascadia Mono","Cascadia Code",Consolas,monospace';
+  sp.textContent = 'M'.repeat(50);
+  document.body.appendChild(sp);
+  CW = sp.getBoundingClientRect().width / 50 / 100;
+  sp.remove();
+}
+function resize() {
+  const st = $('.stage'), aw = st.clientWidth - 28, ah = st.clientHeight - 28 - 34;
+  let fs, cols, rows;
+  if (mode.fit) { fs = mode.font; cols = Math.max(40, Math.floor(aw/(fs*CW))); rows = Math.max(12, Math.floor(ah/(fs*1.2))); }
+  else { cols = mode.cols; rows = mode.rows; fs = Math.max(6, Math.min(aw/(cols*CW), ah/(rows*1.2))); }
+  term.style.fontSize = fs + 'px';
+  term.style.lineHeight = (fs*1.2) + 'px';
+  term.style.width = Math.ceil(cols*fs*CW) + 'px';
+  term.style.height = Math.ceil(rows*fs*1.2) + 'px';
+  grid = {cols, rows};
+  $('#dims').textContent = `${cols}×${rows}`;
+  draw();
+}
+function draw() {
+  const t = T(), s = new Scr(grid.cols, grid.rows);
+  drawHeader(s);
+  const R = layout(grid.cols, grid.rows);
+  if (R.cpu) drawCPU(s, R.cpu);
+  if (R.gpu) drawGPU(s, R.gpu);
+  if (R.mem) drawMem(s, R.mem);
+  if (R.io) drawIO(s, R.io);
+  if (R.procs) drawProcs(s, R.procs);
+  if (!Object.values(show).some(Boolean)) s.put(Math.floor(grid.cols/2) - 14, Math.floor(grid.rows/2), 'all panels hidden — press 1-5', t.dim);
+  drawFooter(s);
+  term.style.background = t.bg;
+  term.innerHTML = s.html(t.fg);
+}
+
+let timer = null;
+function restart() { clearInterval(timer); timer = setInterval(() => { step(); draw(); }, interval); }
+
+/* ---------------- controls ---------------- */
+function setOn(attr, val) { document.querySelectorAll(`[data-${attr}]`).forEach(b => b.classList.toggle('on', b.dataset[attr] === String(val))); }
+document.querySelectorAll('[data-size]').forEach(b => b.onclick = () => {
+  const v = b.dataset.size;
+  if (v === 'fit') mode.fit = true; else { mode.fit = false; [mode.cols, mode.rows] = v.split('x').map(Number); }
+  setOn('size', v); if (!mode.fit) setOn('font', -1); else setOn('font', mode.font); resize();
+});
+document.querySelectorAll('[data-font]').forEach(b => b.onclick = () => {
+  mode.fit = true; mode.font = Number(b.dataset.font); setOn('font', mode.font); setOn('size', 'fit'); resize();
+});
+const setTheme = th => { theme = th; setOn('theme', th); draw(); };
+document.querySelectorAll('[data-theme]').forEach(b => b.onclick = () => setTheme(b.dataset.theme));
+document.querySelectorAll('[data-scn]').forEach(b => b.onclick = () => { scenario = b.dataset.scn; setOn('scn', scenario); });
+window.addEventListener('keydown', e => {
+  const k = e.key;
+  if (k >= '1' && k <= '5') { const id = ['cpu','gpu','mem','io','procs'][k - 1]; show[id] = !show[id]; draw(); }
+  else if (k === 't') setTheme(THEME_ORDER[(THEME_ORDER.indexOf(theme) + 1) % THEME_ORDER.length]);
+  else if (k === '+' || k === '=') { interval = Math.max(250, interval - 250); restart(); draw(); }
+  else if (k === '-') { interval = Math.min(3000, interval + 250); restart(); draw(); }
+  else if (k === 'ArrowDown') { selected++; draw(); e.preventDefault(); }
+  else if (k === 'ArrowUp') { selected = Math.max(0, selected - 1); draw(); e.preventDefault(); }
+});
+window.addEventListener('resize', resize);
+document.fonts.ready.then(() => { measure(); resize(); restart(); });
+</script>
+</body>
+</html>
