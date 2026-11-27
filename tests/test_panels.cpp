@@ -1,0 +1,263 @@
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "collect/demo.hpp"
+#include "config/config.hpp"
+#include "core/history.hpp"
+#include "core/snapshot.hpp"
+#include "core/utf8.hpp"
+#include "ui/dashboard.hpp"
+#include "ui/painter.hpp"
+#include "ui/panels.hpp"
+#include "ui/theme.hpp"
+
+namespace {
+
+const gp::Theme& aurora() { return gp::builtin_themes().front(); }
+
+bool valid_utf8(const std::string& s) {
+    std::size_t i = 0;
+    while (i < s.size()) {
+        const auto c = static_cast<unsigned char>(s[i]);
+        int n = 0;
+        if (c < 0x80) n = 0;
+        else if ((c & 0xE0) == 0xC0 && c >= 0xC2) n = 1;
+        else if ((c & 0xF0) == 0xE0) n = 2;
+        else if ((c & 0xF8) == 0xF0 && c <= 0xF4) n = 3;
+        else return false;
+        for (int k = 1; k <= n; ++k) {
+            if (i + k >= s.size()) return false;
+            if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
+        }
+        i += n + 1;
+    }
+    return true;
+}
+
+// Feeds `n` demo samples into history; returns the last snapshot.
+gp::Snapshot feed(gp::DemoCollector& demo, gp::History& hist, int n) {
+    gp::Snapshot s;
+    for (int i = 0; i < n; ++i) {
+        s = demo.sample();
+        hist.push(s);
+    }
+    return s;
+}
+
+gp::Painter render(int cols, int rows, const gp::Snapshot& snap, const gp::History& hist,
+                   const gp::Config& cfg = {}, gp::UiState* state = nullptr) {
+    gp::Painter p(cols, rows);
+    gp::UiState local;
+    gp::UiState& ui = state ? *state : local;
+    ui.clock = "12:34:56";
+    gp::DrawCtx ctx{p, aurora(), cfg, snap, hist, ui};
+    gp::draw_dashboard(ctx);
+    return p;
+}
+
+int row_of(const gp::Painter& p, const std::string& needle) {
+    for (int y = 0; y < p.rows(); ++y)
+        if (p.row_text(y).find(needle) != std::string::npos) return y;
+    return -1;
+}
+
+}  // namespace
+
+TEST_CASE("panels: dashboard renders at every size without throwing") {
+    gp::DemoCollector demo(1);
+    demo.set_scenario("game");
+    gp::History hist;
+    const gp::Snapshot snap = feed(demo, hist, 20);
+    const int sizes[][2] = {{170, 45}, {120, 32}, {80, 44}, {40, 12}, {20, 5}, {1, 1}};
+    for (const auto& sz : sizes) {
+        CAPTURE(sz[0]);
+        CAPTURE(sz[1]);
+        gp::Painter p(1, 1);
+        CHECK_NOTHROW(p = render(sz[0], sz[1], snap, hist));
+        CHECK(p.cols() == sz[0]);
+        CHECK(p.rows() == sz[1]);
+        for (int y = 0; y < p.rows(); ++y) {
+            CHECK(gp::utf8_width(p.row_text(y)) == static_cast<std::size_t>(sz[0]));
+            CHECK(valid_utf8(p.row_text(y)));
+        }
+    }
+}
+
+TEST_CASE("panels: 170x45 shows every panel") {
+    gp::DemoCollector demo(1);
+    demo.set_scenario("game");
+    gp::History hist;
+    const gp::Snapshot snap = feed(demo, hist, 20);
+    const std::string text = render(170, 45, snap, hist).text();
+    for (const char* s : {"cpu", "gpu processes", "mem", "io", "GeForce RTX 3050", "TEMP", "PWR",
+                          "gpulse", "12:34:56", "quit", "iGPU"})
+        CHECK_MESSAGE(text.find(s) != std::string::npos, s);
+}
+
+TEST_CASE("panels: header and footer still drawn below 5 rows") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    const gp::Snapshot snap = feed(demo, hist, 3);
+    const gp::Painter p = render(80, 3, snap, hist);
+    CHECK(p.row_text(0).find("gpulse") != std::string::npos);
+    CHECK(p.row_text(2).find("quit") != std::string::npos);
+}
+
+TEST_CASE("panels: absent GPU temp/power hide their gauges") {
+    gp::DemoCollector demo(1);
+    demo.set_scenario("game");
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 20);
+    for (auto& g : snap.gpus) {
+        g.temp_c.reset();
+        g.power_w.reset();
+    }
+    const std::string text = render(170, 45, snap, hist).text();
+    CHECK(text.find("TEMP") == std::string::npos);
+    CHECK(text.find("PWR") == std::string::npos);
+    CHECK(text.find("VRAM") != std::string::npos);
+}
+
+TEST_CASE("panels: temperature in Fahrenheit") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 5);
+    snap.gpus[0].temp_c = 50.0;
+    gp::Config cfg;
+    cfg.temp_unit = gp::Config::TempUnit::F;
+    const std::string text = render(170, 45, snap, hist, cfg).text();
+    CHECK(text.find("122°F") != std::string::npos);
+    CHECK(text.find("°C") == std::string::npos);
+}
+
+TEST_CASE("panels: procs sorted by util desc") {
+    gp::DemoCollector demo(1);
+    demo.set_scenario("work");
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 20);
+    snap.gpu_procs = {
+        {1, "low.exe", 1, "3D", 0.10, 100ull << 20},
+        {2, "high.exe", 0, "3D", 0.80, 1ull << 30},
+        {3, "mid.exe", 0, "Compute", 0.40, 50ull << 20},
+        {4, "tie_big.exe", 1, "3D", 0.10, 500ull << 20},
+    };
+    const gp::Painter p = render(170, 45, snap, hist);
+    const int high = row_of(p, "high.exe"), mid = row_of(p, "mid.exe");
+    const int big = row_of(p, "tie_big.exe"), low = row_of(p, "low.exe");
+    REQUIRE(high > 0);
+    CHECK(high < mid);
+    CHECK(mid < big);
+    CHECK(big < low);  // equal util: larger VRAM first
+}
+
+TEST_CASE("panels: selected proc is clamped to the list") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    const gp::Snapshot snap = feed(demo, hist, 20);
+    gp::UiState ui;
+    ui.selected_proc = 999;
+    render(170, 45, snap, hist, {}, &ui);
+    CHECK(ui.selected_proc >= 0);
+    CHECK(ui.selected_proc < 999);
+}
+
+TEST_CASE("panels: non-ASCII process name at 80x44 stays valid UTF-8") {
+    gp::DemoCollector demo(1);
+    demo.set_scenario("game");
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 20);
+    snap.gpu_procs.push_back({777, "Привет_очень_длинное_имя.exe", 0, "3D", 0.99, 1ull << 30});
+    const gp::Painter p = render(80, 44, snap, hist);
+    for (int y = 0; y < p.rows(); ++y) {
+        CAPTURE(y);
+        CHECK(valid_utf8(p.row_text(y)));
+    }
+    CHECK(p.text().find("Привет") != std::string::npos);
+}
+
+TEST_CASE("panels: block graph style and missing data do not crash") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 20);
+    gp::Config cfg;
+    cfg.graph_style = gp::Config::GraphStyle::Block;
+    CHECK_NOTHROW(render(170, 45, snap, hist, cfg));
+    gp::Snapshot empty;  // no cores, no gpus, no net, zero memory
+    gp::History none;
+    for (int c : {1, 20, 80, 170})
+        for (int r : {1, 5, 12, 45}) CHECK_NOTHROW(render(c, r, empty, none));
+}
+
+TEST_CASE("panels: config gpu index picks the primary") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    const gp::Snapshot snap = feed(demo, hist, 5);
+    gp::Config cfg;
+    cfg.gpu = "1";
+    const gp::Painter p = render(170, 45, snap, hist, cfg);
+    // the GeForce becomes a secondary line; the gpu panel title shows the Radeon
+    const int radeon = row_of(p, "Radeon 680M");
+    REQUIRE(radeon >= 0);
+    CHECK(p.row_text(radeon).find("┤²gpu├") != std::string::npos);
+}
+
+TEST_CASE("panels: footer shows hidden panels and warnings") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    const gp::Snapshot snap = feed(demo, hist, 5);
+    gp::Config cfg;
+    cfg.visible[static_cast<int>(gp::PanelId::Io)] = false;
+    gp::UiState ui;
+    ui.warnings = {"interval_ms: 9 out of range, using 1000"};
+    const gp::Painter p = render(170, 45, snap, hist, cfg, &ui);
+    const std::string foot = p.row_text(44);
+    CHECK(foot.find("hidden: io") != std::string::npos);
+    CHECK(foot.find("interval_ms: 9 out of range") != std::string::npos);
+}
+
+TEST_CASE("demo: deterministic for a seed") {
+    gp::DemoCollector a(7), b(7);
+    a.set_scenario("ml");
+    b.set_scenario("ml");
+    for (int i = 0; i < 5; ++i) {
+        const gp::Snapshot sa = a.sample(), sb = b.sample();
+        CHECK(sa.cpu.total == sb.cpu.total);
+        CHECK(sa.gpus[0].util == sb.gpus[0].util);
+    }
+    const gp::Snapshot s = a.sample();
+    CHECK(s.cpu.cores.size() == 16);
+    REQUIRE(s.gpus.size() == 2);
+    CHECK(s.gpus[0].vendor == gp::GpuVendor::Nvidia);
+    CHECK(s.gpus[1].integrated);
+    CHECK(s.gpu_procs.size() == 10);
+}
+
+// Writes text dumps when GPULSE_RENDER_DIR is set (no-op otherwise).
+TEST_CASE("panels: render dumps (GPULSE_RENDER_DIR)") {
+    std::string dir;
+#ifdef _MSC_VER
+    char* buf = nullptr;
+    std::size_t len = 0;
+    if (_dupenv_s(&buf, &len, "GPULSE_RENDER_DIR") == 0 && buf) dir = buf;
+    std::free(buf);
+#else
+    if (const char* d = std::getenv("GPULSE_RENDER_DIR")) dir = d;
+#endif
+    if (dir.empty()) return;
+    for (const auto& sz : {std::pair{170, 45}, std::pair{80, 44}}) {
+        gp::DemoCollector demo(1);
+        demo.set_scenario("game");
+        gp::History hist;
+        const gp::Snapshot snap = feed(demo, hist, 20);
+        const gp::Painter p = render(sz.first, sz.second, snap, hist);
+        std::ofstream out(std::string(dir) + "/task-8-render-" + std::to_string(sz.first) + "x" +
+                              std::to_string(sz.second) + ".txt",
+                          std::ios::binary);
+        out << p.text() << '\n';
+    }
+}

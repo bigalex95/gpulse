@@ -1,0 +1,88 @@
+// Port of the mockup's drawIO.
+
+#include "core/format.hpp"
+#include "ui/panel_util.hpp"
+#include "ui/panels.hpp"
+#include "ui/widgets.hpp"
+
+namespace gp {
+
+namespace {
+
+constexpr double kMinScale = 0.01 * 1024 * 1024;  // mockup's .01 MB floor
+
+double recent_max(const std::vector<double>& d, int n) {
+    double m = kMinScale;
+    const std::size_t from = d.size() > static_cast<std::size_t>(n) ? d.size() - n : 0;
+    for (std::size_t i = from; i < d.size(); ++i) m = std::max(m, d[i]);
+    return m;
+}
+
+}  // namespace
+
+void draw_io(DrawCtx& c, Rect r) {
+    const Theme& t = c.th;
+    const auto& net = c.snap.net;
+    std::string right;
+    if (net) right = net->iface + (net->iface.empty() || net->ip.empty() ? "" : " ") + net->ip;
+    draw_box(c.p, r, t.border.io, t, "io", 4, right);
+    const int x = r.x + 2, y = r.y + 1, w = r.w - 4, h = r.h - 2;
+    if (w < 14 || h < 1) return;
+
+    int yy = y;
+    const int end = y + h;
+    for (const DiskSample& d : c.snap.disks) {
+        if (yy >= end) break;
+        const double v = d.total ? static_cast<double>(d.used) / static_cast<double>(d.total) : 0;
+        const std::string val = std::to_string(pu::js_round(v * 100)) + "% " +
+                                std::to_string(pu::js_round(pu::gib(static_cast<double>(d.used)))) +
+                                "/" +
+                                std::to_string(pu::js_round(pu::gib(static_cast<double>(d.total)))) +
+                                "G";
+        draw_gauge(c.p, x, yy++, w, utf8_truncate(d.name, 3), v, t.disk, val, t, 4);
+        if (h >= 8 && yy < end && (d.read_bps || d.write_bps)) {
+            if (d.read_bps) {
+                c.p.put(x + 4, yy, "▼", t.net.at(0));
+                c.p.put(x + 6, yy, pu::pad_end("read " + fmt_rate_bytes(*d.read_bps), 14), t.fg);
+            }
+            if (d.write_bps) {
+                c.p.put(x + 21, yy, "▲", t.net_up.at(0));
+                c.p.put(x + 23, yy, "write " + fmt_rate_bytes(*d.write_bps), t.fg);
+            }
+            ++yy;
+        }
+    }
+    if (!net) return;
+
+    const int net_rows = std::min(2, end - yy);
+    const int gh = end - yy - net_rows;
+    const std::vector<double> down = pu::samples(c.hist.net_rx()), up = pu::samples(c.hist.net_tx());
+    const double dmax = recent_max(down, w * 2), umax = recent_max(up, w * 2);
+    if (gh >= 3) {
+        c.p.put(x, yy, pu::repeat("┄", w), t.faint);
+        const int top = gh / 2, bot = gh - 1 - top;  // ceil((gh-1)/2)
+        draw_graph(c.p, {x, yy + 1, w, top}, down, t.net, false, dmax, pu::braille(c));
+        draw_graph(c.p, {x, yy + 1 + top, w, bot}, up, t.net_up, true, umax, pu::braille(c));
+        yy += gh;
+    }
+    struct Line {
+        const char* arrow;
+        const std::vector<double>* data;
+        const Gradient* g;
+        const char* label;
+        double now, scale;
+    };
+    const Line lines[] = {{"▼", &down, &t.net, "down", net->rx_bps, dmax},
+                          {"▲", &up, &t.net_up, "up", net->tx_bps, umax}};
+    for (int i = 0; i < net_rows; ++i) {
+        const Line& l = lines[i];
+        const std::string txt = pu::pad_end(l.label, 5) + fmt_rate_bits(l.now);
+        c.p.put(x, yy, l.arrow, l.g->at(0), std::nullopt, true);
+        c.p.put(x + 2, yy, txt, t.fg);
+        const int sw = w - 2 - pu::width(txt) - 2;
+        if (sw > 3 && gh < 3) draw_spark(c.p, x + w - sw, yy, sw, *l.data, *l.g, l.scale);
+        ++yy;
+    }
+}
+
+}  // namespace gp
