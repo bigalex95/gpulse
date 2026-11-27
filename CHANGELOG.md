@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Windows terminal monitor with five panels: CPU, memory, GPU, disk and network.
+- Windows terminal monitor with five panels: CPU, GPU, memory, I/O (disks and network) and GPU processes, with an adaptive one- or two-column layout.
 - Per-process GPU usage list (NVML loaded at runtime when available).
 - Built-in and user-defined colour themes.
 - Plain-text config file (`--config`, `--theme`, `--interval` overrides).
@@ -22,3 +22,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tag-triggered GitHub releases with Windows zip, Linux and macOS tarballs and `SHA256SUMS.txt`.
 - One-line installers: `install.ps1` for Windows, `install.sh` for Linux and macOS.
 - README with installation, usage and configuration docs.
+- Configuration and theme reference (`docs/configuration.md`, `docs/themes.md`) and a contributing guide.
