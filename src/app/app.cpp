@@ -49,6 +49,8 @@ public:
                 const Cell& c = p.at(x, y);
                 const Rgb bg = c.bg.value_or(bg_);
                 ftxui::Cell& out = screen.CellAt(sx, sy);
+                // A wide glyph's tail cell is "": FTXUI's own convention for the
+                // second half of a fullwidth character (Screen::ToString skips it).
                 out.character = c.glyph;
                 out.foreground_color = ftxui::Color::RGB(c.fg.r, c.fg.g, c.fg.b);
                 out.background_color = ftxui::Color::RGB(bg.r, bg.g, bg.b);

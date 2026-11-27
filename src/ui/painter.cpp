@@ -12,22 +12,53 @@ Painter::Painter(int cols, int rows)
       cells_(static_cast<std::size_t>(cols_) * static_cast<std::size_t>(rows_)) {}
 
 int Painter::put(int x, int y, std::string_view utf8, Rgb fg, std::optional<Rgb> bg, bool bold) {
-    const auto glyphs = utf8_glyphs(utf8);
-    if (y >= 0 && y < rows_) {
-        long long xx = x;
-        for (const auto g : glyphs) {
-            if (xx >= cols_) break;
-            if (xx >= 0) {
-                Cell& c = cells_[static_cast<std::size_t>(y) * cols_ + static_cast<std::size_t>(xx)];
-                c.glyph.assign(g);
-                c.fg = fg;
-                if (bg) c.bg = bg;
-                c.bold = bold;
-            }
-            ++xx;
+    const bool row_ok = y >= 0 && y < rows_;
+    Cell* row = row_ok ? &cells_[static_cast<std::size_t>(y) * cols_] : nullptr;
+    auto in = [&](long long i) { return row_ok && i >= 0 && i < cols_; };
+    // Before overwriting cell i, blank the other half of a wide glyph it belongs to.
+    auto unpair = [&](long long i) {
+        if (!in(i)) return;
+        if (row[i].glyph.empty()) {
+            if (i > 0) row[i - 1].glyph = " ";
+        } else if (i + 1 < cols_ && row[i + 1].glyph.empty()) {
+            row[i + 1].glyph = " ";
         }
+    };
+    auto write = [&](long long i, std::string_view g) {
+        Cell& c = row[i];
+        c.glyph.assign(g);
+        c.fg = fg;
+        if (bg) c.bg = bg;
+        c.bold = bold;
+    };
+
+    long long xx = x;
+    for (const auto g : utf8_glyphs(utf8)) {
+        const int w = glyph_width(utf8_codepoint(g));
+        if (w == 0) {
+            // Combining mark: joins the previous cell (its lead if that is a wide tail).
+            long long prev = xx - 1;
+            if (in(prev) && row[prev].glyph.empty() && prev > 0) --prev;
+            if (in(prev)) row[prev].glyph.append(g);
+        } else if (w == 1) {
+            if (in(xx)) {
+                unpair(xx);
+                write(xx, g);
+            }
+        } else {
+            const bool lead = in(xx), tail = in(xx + 1);
+            if (lead) unpair(xx);
+            if (tail) unpair(xx + 1);
+            if (lead && tail) {
+                write(xx, g);
+                write(xx + 1, "");
+            } else if (lead || tail) {
+                write(lead ? xx : xx + 1, " ");  // half clipped by an edge
+            }
+        }
+        xx += w;
     }
-    return static_cast<int>(glyphs.size());
+    return static_cast<int>(xx - x);
 }
 
 void Painter::set_bg(int x, int y, int w, Rgb bg) {
@@ -47,6 +78,7 @@ const Cell& Painter::at(int x, int y) const {
 std::string Painter::row_text(int y) const {
     std::string out;
     if (y < 0 || y >= rows_) return out;
+    // A wide glyph's tail cell holds "", so the result is exactly cols_ cells wide.
     for (int x = 0; x < cols_; ++x) out += cells_[static_cast<std::size_t>(y) * cols_ + x].glyph;
     return out;
 }
