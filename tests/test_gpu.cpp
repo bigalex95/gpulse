@@ -116,6 +116,16 @@ TEST_CASE("gpu: nvml_gate queries while active and for 5 s after") {
     CHECK(!gp::nvml_gate(false, 63.0, last, 2.0));
 }
 
+TEST_CASE("gpu: nvml_active ignores idle contexts and sub-floor utilisation") {
+    CHECK(!gp::nvml_active(0, 0.0, false));    // idle contexts: 0 B, 0 %
+    CHECK(!gp::nvml_active(0, 0.001, false));  // background blip below 0.5 %
+    CHECK(!gp::nvml_active(0, 0.0049, false));
+    CHECK(gp::nvml_active(0, gp::kNvmlActiveUtil, false));
+    CHECK(gp::nvml_active(0, 0.25, false));
+    CHECK(gp::nvml_active(1, 0.0, false));     // dedicated memory in use
+    CHECK(gp::nvml_active(0, 0.0, true));      // a process holds dedicated memory on it
+}
+
 TEST_CASE("gpu: process name lookup never returns blank") {
     CHECK(!gp::process_name(4).empty());  // System: protected, but never blank
 }
@@ -227,6 +237,14 @@ void check_snapshot(const gp::Snapshot& s) {
     }
 }
 
+// Hosted CI has only the Basic Render Driver, which the collector skips: those
+// tests then have nothing to check. True (with a message) when that is the case.
+bool no_hardware_gpu(const gp::Snapshot& s) {
+    if (!s.gpus.empty()) return false;
+    MESSAGE("no hardware GPU adapter: skipped");
+    return true;
+}
+
 }  // namespace
 
 TEST_CASE("windows gpu collector smoke") {
@@ -234,6 +252,7 @@ TEST_CASE("windows gpu collector smoke") {
     REQUIRE(c != nullptr);
     gp::Snapshot s;
     c->sample(s, true);
+    if (no_hardware_gpu(s)) return;
     std::this_thread::sleep_for(std::chrono::milliseconds(1000));
     c->sample(s, true);
     check_snapshot(s);
@@ -274,6 +293,7 @@ TEST_CASE("windows gpu collector without NVML (GPULSE_NO_NVML=1)") {
     REQUIRE(c != nullptr);
     gp::Snapshot s;
     c->sample(s, true);
+    if (no_hardware_gpu(s)) return;
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     c->sample(s, true);
     check_snapshot(s);
@@ -298,6 +318,7 @@ TEST_CASE("windows gpu collector: reused snapshot holds no stale GPUs") {
     REQUIRE(c != nullptr);
     gp::Snapshot s;
     c->sample(s, true);
+    if (no_hardware_gpu(s)) return;
     const auto n = s.gpus.size();
     c->sample(s, false);
     CHECK(s.gpus.size() == n);

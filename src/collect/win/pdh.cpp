@@ -55,12 +55,6 @@ std::optional<double> PdhQuery::value(std::string_view key) const {
     return v.doubleValue;
 }
 
-PdhQuery::Array PdhQuery::array(std::string_view key) const {
-    Array out;
-    array(key, out);
-    return out;
-}
-
 bool PdhQuery::array(std::string_view key, Array& out) const {
     std::size_t n = 0;  // elements of `out` filled so far (reused, not reallocated)
     bool ok = false;

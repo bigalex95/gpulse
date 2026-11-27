@@ -46,7 +46,7 @@ constexpr LONG kStatusInfoLengthMismatch = static_cast<LONG>(0xC0000004L);
 using NtQsiFn = LONG(WINAPI*)(ULONG, PVOID, ULONG, PULONG);
 
 constexpr wchar_t kCpuKey[] = L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
-constexpr auto kAdapterRefresh = std::chrono::seconds(10);
+constexpr auto kSlowRefresh = std::chrono::seconds(10);  // drive list, route, IP, interface pick
 
 std::wstring reg_string(const wchar_t* key, const wchar_t* name) {
     wchar_t buf[256];
@@ -298,7 +298,7 @@ private:
 
     // Fixed drives and their used/total space, re-queried at most every 10 s.
     void refresh_drives(Clock::time_point now) {
-        if (drives_valid_ && now - drives_time_ < kAdapterRefresh) return;
+        if (drives_valid_ && now - drives_time_ < kSlowRefresh) return;
         drives_valid_ = true;
         drives_time_ = now;
         drives_.clear();
@@ -336,7 +336,7 @@ private:
     // IPv4 of the primary interface; GetAdaptersAddresses at most every 10 s
     // or when the primary interface changes.
     void refresh_ip(uint64_t luid, Clock::time_point now) {
-        if (ip_valid_ && luid == ip_luid_ && now - ip_time_ < kAdapterRefresh) return;
+        if (ip_valid_ && luid == ip_luid_ && now - ip_time_ < kSlowRefresh) return;
         if (luid != ip_luid_) ip_.clear();  // never show another interface's address
         ip_luid_ = luid;
         ip_valid_ = false;  // set only when GetAdaptersAddresses succeeds
@@ -370,7 +370,7 @@ private:
 
     // Routed interface toward the internet, re-queried at most every 10 s.
     void refresh_route(Clock::time_point now) {
-        if (route_valid_ && now - route_time_ < kAdapterRefresh) return;
+        if (route_valid_ && now - route_time_ < kSlowRefresh) return;
         route_valid_ = true;
         route_time_ = now;
         route_luid_ = route_luid();
@@ -380,7 +380,7 @@ private:
     // primary interface can no longer be read; GetIfEntry2 on it otherwise.
     void sample_net(std::optional<NetSample>& net) {
         const auto now = Clock::now();
-        const bool due = !pick_valid_ || now - pick_time_ >= kAdapterRefresh;
+        const bool due = !pick_valid_ || now - pick_time_ >= kSlowRefresh;
         IfPick cur;
         if (!due && net_prev_.found) cur = read_interface(net_prev_);
         if (due || (net_prev_.found && !cur.found)) {

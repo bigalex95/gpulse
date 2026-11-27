@@ -99,4 +99,8 @@ bool nvml_gate(bool active, double now_s, std::optional<double>& last_active_s, 
     return last_active_s && now_s - *last_active_s < hold_s;
 }
 
+bool nvml_active(uint64_t adapter_dedicated, double adapter_util, bool proc_dedicated_on_luid) {
+    return adapter_dedicated > 0 || adapter_util >= kNvmlActiveUtil || proc_dedicated_on_luid;
+}
+
 }  // namespace gp

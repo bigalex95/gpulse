@@ -167,13 +167,13 @@ public:
 
         std::map<uint64_t, uint64_t> ded, shr;
         if (mem_q_.collect()) {
-            if (mem_q_.array("ded", buf_a_)) sum_by_luid(buf_a_, ded);
-            if (mem_q_.array("shr", buf_b_)) sum_by_luid(buf_b_, shr);
+            if (mem_q_.array("ded", buf_ded_)) sum_by_luid(buf_ded_, ded);
+            if (mem_q_.array("shr", buf_shr_)) sum_by_luid(buf_shr_, shr);
         }
-        // NVML gate (see nvml_gate): an NVIDIA adapter is active when PDH shows
-        // dedicated memory in use, or the last engine enumeration showed utilisation
-        // or a process with util/dedicated memory on its LUID (an idle context does
-        // not count: dwm/System hold one on every adapter). NVML is queried while
+        // NVML gate (see nvml_gate/nvml_active): an NVIDIA adapter is active when PDH
+        // shows dedicated memory in use, or the last engine enumeration showed
+        // utilisation >= 0.5 % or a process with dedicated memory on its LUID (an
+        // idle context does not count: dwm/System hold one on every adapter). NVML is queried while
         // active and 5 s after; otherwise PDH/DXGI values only, NVML metrics hidden.
         // nvmlInit itself is deferred until an NVIDIA adapter is first active.
         const double now = std::chrono::duration<double>(Clock::now() - t0_).count();
@@ -183,7 +183,10 @@ public:
             const Adapter& a = adapters_[i];
             if (a.vendor != GpuVendor::Nvidia) continue;
             const auto d = ded.find(a.luid);
-            const bool active = (d != ded.end() && d->second > 0) || engine_active_.count(a.luid) > 0;
+            const auto u = adapter_util_.find(a.luid);  // empty when the last enumeration failed
+            const bool active = nvml_active(d == ded.end() ? 0 : d->second,
+                                            u == adapter_util_.end() ? 0.0 : u->second,
+                                            proc_dedicated_.count(a.luid) > 0);
             gate[i] = nvml_gate(active, now, last_active_[i]);
             any_gate = any_gate || gate[i];
         }
@@ -215,9 +218,12 @@ public:
             if (gate[i] && nv[i] >= 0) {
                 const Nvml::Device& d = devs[static_cast<std::size_t>(nv[i])];
                 if (d.util_valid) g.util = d.util;
+                // NVML v2 "used" excludes the driver-reserved amount, so DXGI's
+                // dedicated size stays the denominator (NVML's total would flip the
+                // scale as the gate toggles); it only fills in when DXGI has none.
                 if (d.mem_valid) {
                     g.vram_used = d.mem_used;
-                    g.vram_total = d.mem_total;
+                    if (a.dedicated == 0) g.vram_total = d.mem_total;
                 }
                 g.temp_c = d.temp_c;
                 g.power_w = d.power_w;
@@ -250,11 +256,11 @@ private:
     void collect_engines(std::vector<GpuProc>& out) {
         util_valid_ = false;
         adapter_util_.clear();
-        engine_active_.clear();
+        proc_dedicated_.clear();
         if (!proc_q_.collect()) return;
 
-        proc_q_.array("eng", buf_a_);
-        const PdhArray& eng = buf_a_;
+        proc_q_.array("eng", buf_eng_);
+        const PdhArray& eng = buf_eng_;
         std::vector<std::pair<EngineInstance, double>> parsed;
         parsed.reserve(eng.size());
         for (const auto& [inst, v] : eng)
@@ -265,20 +271,17 @@ private:
         std::vector<ProcUse> procs;
         aggregate_engines(parsed, adapters, procs);
         util_valid_ = true;
-        for (const auto& a : adapters) {
-            adapter_util_[a.luid] = a.util;
-            if (a.util > 0) engine_active_.insert(a.luid);
-        }
+        for (const auto& a : adapters) adapter_util_[a.luid] = a.util;  // gate: nvml_active
 
         std::map<std::pair<uint32_t, uint64_t>, uint64_t> vram;
-        proc_q_.array("pmem", buf_b_);
-        for (const auto& [inst, v] : buf_b_)
+        proc_q_.array("pmem", buf_pmem_);
+        for (const auto& [inst, v] : buf_pmem_)
             if (auto k = parse_luid_instance(wide_to_utf8(inst)); k && v >= 0) {
                 vram[*k] += static_cast<uint64_t>(v);
                 // A process counts as activity only with dedicated memory (or util,
                 // covered above): dwm.exe, System and most UI apps keep an idle
                 // context on every adapter, so mere presence would never close the gate.
-                if (v > 0) engine_active_.insert(k->second);
+                if (v > 0) proc_dedicated_.insert(k->second);
             }
 
         std::unordered_map<uint32_t, std::string> names;
@@ -310,13 +313,15 @@ private:
 
     std::vector<Adapter> adapters_;
     std::vector<std::optional<double>> last_active_;  // per adapter, NVML gate state
-    std::unordered_set<uint64_t> engine_active_;      // luids active in the last enumeration
+    std::unordered_set<uint64_t> proc_dedicated_;     // luids with a process holding dedicated memory
     Clock::time_point t0_ = Clock::now();
     std::unique_ptr<Nvml> nvml_;  // loaded on first activity
     bool nvml_tried_ = false;
     PdhQuery mem_q_;   // adapter memory, every tick
     PdhQuery proc_q_;  // engines + process memory, only on include_procs ticks
-    PdhArray buf_a_, buf_b_;  // reused PDH array results (no per-sample reallocation)
+    // One reused PDH array result per counter key: each keeps its own length, so its
+    // strings and capacity are reused across samples instead of reallocated.
+    PdhArray buf_ded_, buf_shr_, buf_eng_, buf_pmem_;
     bool util_valid_ = false;
     std::unordered_map<uint64_t, double> adapter_util_;   // last PDH aggregate per luid
     std::unordered_map<uint32_t, std::string> names_;      // pid -> name, last enumeration

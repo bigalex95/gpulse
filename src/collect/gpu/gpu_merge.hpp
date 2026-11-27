@@ -48,4 +48,13 @@ void aggregate_engines(const std::vector<std::pair<EngineInstance, double>>& in,
 // activity. Updates `last_active_s` and returns true when NVML may be queried now.
 bool nvml_gate(bool active, double now_s, std::optional<double>& last_active_s, double hold_s = 5.0);
 
+// Engine utilisation below this (0.5 %) is background noise, not activity.
+inline constexpr double kNvmlActiveUtil = 0.005;
+
+// `active` input of nvml_gate for one NVIDIA adapter: PDH dedicated memory in use
+// (`adapter_dedicated` bytes), adapter engine utilisation at or above
+// kNvmlActiveUtil, or a process holding dedicated memory on its LUID. Idle
+// contexts (0 B, 0 %) that dwm/System keep on every adapter do not count.
+bool nvml_active(uint64_t adapter_dedicated, double adapter_util, bool proc_dedicated_on_luid);
+
 }  // namespace gp
