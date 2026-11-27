@@ -153,6 +153,38 @@ TEST_CASE("gpu: linux_nvml_allowed") {
     CHECK(gp::linux_nvml_allowed(""));
 }
 
+TEST_CASE("gpu: linux_dgpu_poll suspended never polls") {
+    std::optional<double> active, probe;
+    CHECK(!gp::linux_dgpu_poll("suspended", 0.0, active, probe));
+    CHECK(!gp::linux_dgpu_poll("suspending\n", 100.0, active, probe));
+    CHECK(!probe.has_value());
+    active = 99.0;  // even right after activity
+    CHECK(!gp::linux_dgpu_poll("suspended", 100.0, active, probe));
+}
+
+TEST_CASE("gpu: linux_dgpu_poll probes an idle card every 30 s") {
+    std::optional<double> active, probe;
+    CHECK(gp::linux_dgpu_poll("active", 0.0, active, probe));  // first probe
+    CHECK(*probe == 0.0);
+    for (double t = 1.0; t < 30.0; t += 1.0) CHECK(!gp::linux_dgpu_poll("active", t, active, probe));
+    CHECK(gp::linux_dgpu_poll("active", 30.0, active, probe));
+    CHECK(*probe == 30.0);
+    CHECK(!gp::linux_dgpu_poll("", 31.0, active, probe));
+    CHECK(gp::linux_dgpu_poll("", 70.0, active, probe, 5.0, 10.0));  // custom probe interval
+}
+
+TEST_CASE("gpu: linux_dgpu_poll holds for 5 s after activity") {
+    std::optional<double> active, probe;
+    CHECK(gp::linux_dgpu_poll("active", 0.0, active, probe));
+    active = 0.0;  // that poll showed activity
+    CHECK(gp::linux_dgpu_poll("active", 1.0, active, probe));
+    CHECK(gp::linux_dgpu_poll("active", 4.9, active, probe));
+    CHECK(!gp::linux_dgpu_poll("active", 5.0, active, probe));  // hold over, probe not due
+    CHECK(!gp::linux_dgpu_poll("active", 29.9, active, probe));
+    CHECK(gp::linux_dgpu_poll("active", 30.0, active, probe));  // probe
+    CHECK(gp::linux_dgpu_poll("active", 31.0, active, probe, 2.0, 30.0) == false);
+}
+
 TEST_CASE("gpu: normalize_pci_bus_id") {
     CHECK(gp::normalize_pci_bus_id("00000000:01:00.0") == "0000:01:00.0");
     CHECK(gp::normalize_pci_bus_id("0000:0A:00.1") == "0000:0a:00.1");

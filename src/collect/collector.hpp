@@ -50,9 +50,12 @@ using NvmlLoader = std::function<std::unique_ptr<Nvml>()>;
 // Linux GPU collector over sys_root/class/drm/card*: NVIDIA via NVML (loaded by
 // load_nvml the first time an NVIDIA card is not runtime-suspended, then kept),
 // AMD via amdgpu sysfs, Intel listed by name. Suspended cards are listed without
-// metrics and never queried. Missing files hide their metrics; never throws.
+// metrics and never queried; an idle awake dGPU is probed only every 30 s (see
+// linux_dgpu_poll). Missing files hide their metrics; never throws. `now` returns
+// monotonic seconds (tests inject a clock); empty -> steady_clock.
 std::unique_ptr<GpuCollector> make_linux_gpu_collector(std::filesystem::path sys_root = "/sys",
-                                                       NvmlLoader load_nvml = &Nvml::load);
+                                                       NvmlLoader load_nvml = &Nvml::load,
+                                                       std::function<double()> now = {});
 #endif
 
 // Executable file name of a process ("chrome.exe"); "pid <n>" when the process is

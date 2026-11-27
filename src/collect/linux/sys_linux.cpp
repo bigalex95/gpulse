@@ -31,39 +31,9 @@ using Clock = std::chrono::steady_clock;
 constexpr auto kSlowRefresh = std::chrono::seconds(10);  // mounts/statvfs, route, interface pick, IP
 constexpr std::size_t kMaxFreqCpus = 64;                // cpufreq files read per sample (cost cap)
 
-// Reads a whole file into `out` (reused buffer). Missing/unreadable -> false, `out` empty.
-// procfs/sysfs files report size 0, so read until EOF.
-bool read_file(const fs::path& p, std::string& out) {
-    out.clear();
-    std::FILE* f = std::fopen(p.c_str(), "rb");
-    if (!f) return false;
-    char buf[4096];
-    for (;;) {
-        const std::size_t n = std::fread(buf, 1, sizeof buf, f);
-        out.append(buf, n);
-        if (n < sizeof buf) break;
-    }
-    std::fclose(f);
-    return true;
-}
-
-std::string_view trim(std::string_view s) {
-    const auto b = s.find_first_not_of(" \t\r\n");
-    if (b == std::string_view::npos) return {};
-    const auto e = s.find_last_not_of(" \t\r\n");
-    return s.substr(b, e - b + 1);
-}
-
-// Integer content of a sysfs file (e.g. "54000\n"); nullopt when absent or not a number.
-std::optional<long long> read_ll(const fs::path& p, std::string& buf) {
-    if (!read_file(p, buf)) return std::nullopt;
-    const std::string s(trim(buf));
-    if (s.empty()) return std::nullopt;
-    char* end = nullptr;
-    const long long v = std::strtoll(s.c_str(), &end, 10);
-    if (end == s.c_str() || *end != '\0') return std::nullopt;
-    return v;
-}
+using procfs::read_file;
+using procfs::read_u64;
+using procfs::trim;
 
 bool starts_with(std::string_view s, std::string_view prefix) {
     return s.substr(0, prefix.size()) == prefix;
@@ -237,11 +207,11 @@ private:
             if (!cur.empty()) prev_cpu_ = std::move(cur);
         }
         if (!temp_path_.empty())
-            if (auto mc = read_ll(temp_path_, buf_)) cpu.temp_c = static_cast<double>(*mc) / 1000.0;
+            if (auto mc = read_u64(temp_path_, buf_)) cpu.temp_c = static_cast<double>(*mc) / 1000.0;
         double sum_khz = 0;
         int n = 0;
         for (const auto& p : freq_paths_)
-            if (auto khz = read_ll(p, buf_); khz && *khz > 0) {
+            if (auto khz = read_u64(p, buf_); khz && *khz > 0) {
                 sum_khz += static_cast<double>(*khz);
                 ++n;
             }
@@ -372,8 +342,8 @@ private:
 
     void sample_battery(std::optional<BatterySample>& battery) {
         if (battery_dir_.empty()) return;
-        const auto cap = read_ll(battery_dir_ / "capacity", buf_);
-        if (!cap || *cap < 0 || *cap > 100) return;
+        const auto cap = read_u64(battery_dir_ / "capacity", buf_);
+        if (!cap || *cap > 100) return;
         // "Full" = plugged in at 100%: counts as charging (on AC).
         bool charging = false;
         if (read_file(battery_dir_ / "status", buf_)) {

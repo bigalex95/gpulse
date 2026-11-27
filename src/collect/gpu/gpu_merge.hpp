@@ -70,6 +70,16 @@ GpuVendor vendor_from_pci(uint16_t vendor_id);
 // wake a runtime-suspended dGPU. Missing file ("") or "unsupported" -> true.
 bool linux_nvml_allowed(std::string_view runtime_status);
 
+// May a discrete Linux GPU be polled (NVML or amdgpu sysfs) this tick? Polling an
+// awake dGPU every second keeps resetting its runtime-PM autosuspend timer, so (as
+// the Windows NVML gate) it is polled every tick only while the last poll showed
+// activity within hold_s (the caller sets last_active_s = now after an active poll:
+// util >= kNvmlActiveUtil or a process holding VRAM); otherwise one probe every
+// probe_s, leaving an idle card >= probe_s - hold_s without queries to suspend.
+// Suspended/suspending -> false. Updates last_probe_s when it grants a probe.
+bool linux_dgpu_poll(std::string_view runtime_status, double now_s, std::optional<double>& last_active_s,
+                     std::optional<double>& last_probe_s, double hold_s = 5.0, double probe_s = 30.0);
+
 // Lowercase "dddd:bb:dd.f": NVML's 8-digit domain cut to its last 4 digits, a
 // missing domain becomes "0000", surrounding whitespace trimmed.
 std::string normalize_pci_bus_id(std::string_view id);

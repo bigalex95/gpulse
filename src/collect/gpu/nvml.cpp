@@ -211,17 +211,6 @@ std::vector<Nvml::Device> Nvml::devices() {
     return out;
 }
 
-std::size_t Nvml::count() {
-    unsigned int n = 0;
-    return api_->count(&n) == kNvmlSuccess ? n : 0;
-}
-
-std::optional<Nvml::Device> Nvml::device(std::size_t index) {
-    nvmlDevice_t h = nullptr;
-    if (index > 0xFFFFFFFFu || api_->handle(static_cast<unsigned int>(index), &h) != kNvmlSuccess) return std::nullopt;
-    return fill(h);
-}
-
 namespace {
 // nvmlDeviceGetHandleByPciBusId_v2 wants a NUL-terminated "dddd:bb:dd.f".
 bool pci_handle(nvmlReturn_t (*fn)(const char*, nvmlDevice_t*), std::string_view bus_id, nvmlDevice_t& h) {
@@ -284,12 +273,15 @@ std::vector<Nvml::Proc> Nvml::processes_of(void* handle) {
     query(api_->compute_procs, "Compute");
     query(api_->graphics_procs, "3D");
 
-    if (api_->proc_util && !out.empty()) {
+    // Queried even with no processes listed, so the timestamp keeps advancing and a
+    // later tick never picks up stale samples.
+    if (api_->proc_util) {
         unsigned long long& last = util_ts_[handle];
         unsigned int n = 0;
         nvmlReturn_t r = api_->proc_util(h, nullptr, &n, last);
         if (r == kNvmlInsufficientSize && n > 0 && n <= kMaxProcs) {
-            std::vector<nvmlProcessUtilizationSample_t> samples(n);
+            std::vector<nvmlProcessUtilizationSample_t> samples(n + 8);  // samples may arrive in between
+            n = static_cast<unsigned int>(samples.size());
             r = api_->proc_util(h, samples.data(), &n, last);
             if (r == kNvmlSuccess) {
                 n = std::min<unsigned int>(n, static_cast<unsigned int>(samples.size()));

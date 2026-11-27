@@ -3,18 +3,50 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstdio>
 
 namespace gp::procfs {
 
 namespace {
-
 bool is_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f'; }
+}  // namespace
 
 std::string_view trim(std::string_view s) {
     while (!s.empty() && is_space(s.front())) s.remove_prefix(1);
     while (!s.empty() && is_space(s.back())) s.remove_suffix(1);
     return s;
 }
+
+bool read_file(const std::filesystem::path& p, std::string& out) {
+    out.clear();
+    std::FILE* f = nullptr;
+#ifdef _WIN32
+    if (_wfopen_s(&f, p.c_str(), L"rb") != 0) f = nullptr;
+#else
+    f = std::fopen(p.c_str(), "rb");
+#endif
+    if (!f) return false;
+    char buf[4096];
+    for (;;) {
+        const std::size_t n = std::fread(buf, 1, sizeof buf, f);
+        out.append(buf, n);
+        if (n < sizeof buf) break;
+    }
+    std::fclose(f);
+    return true;
+}
+
+std::optional<uint64_t> read_u64(const std::filesystem::path& p, std::string& buf, int base) {
+    if (!read_file(p, buf)) return std::nullopt;
+    std::string_view s = trim(buf);
+    if (base == 16 && s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s.remove_prefix(2);
+    uint64_t v = 0;
+    const auto r = std::from_chars(s.data(), s.data() + s.size(), v, base);
+    if (s.empty() || r.ec != std::errc{} || r.ptr != s.data() + s.size()) return std::nullopt;
+    return v;
+}
+
+namespace {
 
 // Calls fn(line) for each line, without the '\n' and a trailing '\r'.
 template <class Fn>

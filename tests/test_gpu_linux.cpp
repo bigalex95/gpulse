@@ -163,6 +163,62 @@ TEST_CASE("linux gpu collector: NVML loaded lazily, once, when a card is allowed
     CHECK(!s.gpus[0].util.has_value());  // no NVML: metrics hidden, card still listed
 }
 
+TEST_CASE("linux gpu collector: idle AMD dGPU probed every 30 s, busy one every tick") {
+    SysFixture f;
+    const std::string d = "class/drm/card0/device/";
+    f.write(d + "vendor", "0x1002\n");
+    f.write(d + "device", "0x73bf\n");
+    f.write(d + "uevent", "PCI_SLOT_NAME=0000:03:00.0\n");
+    f.write(d + "mem_info_vram_total", std::to_string(16384 * kMiB) + "\n");
+    f.write(d + "power/runtime_status", "active\n");
+    f.write(d + "gpu_busy_percent", "0\n");
+    double t = 0;
+    auto c = gp::make_linux_gpu_collector(
+        f.root, [] { return std::unique_ptr<gp::Nvml>(); }, [&] { return t; });
+    gp::Snapshot s;
+    auto polled = [&] {
+        c->sample(s, false);
+        REQUIRE(s.gpus.size() == 1);
+        CHECK(!s.gpus[0].name.empty());  // listed whether polled or not
+        return s.gpus[0].util.has_value();
+    };
+    CHECK(polled());  // t = 0: first probe
+    for (t = 1; t < 30; t += 1) CHECK(!polled());
+    t = 30;
+    CHECK(polled());  // next probe
+    f.write(d + "gpu_busy_percent", "50\n");
+    t = 31;
+    CHECK(!polled());  // activity unseen until the next probe
+    t = 60;
+    CHECK(polled());  // probe sees 50 %: hold starts
+    t = 61;
+    CHECK(polled());
+    f.write(d + "gpu_busy_percent", "0\n");
+    t = 62;
+    CHECK(polled());  // within 5 s of the last active poll (61)
+    t = 65.5;
+    CHECK(polled());
+    t = 66;
+    CHECK(!polled());  // hold over, next probe at 90
+    t = 90;
+    CHECK(polled());
+}
+
+TEST_CASE("linux gpu collector: integrated GPU polled every tick") {
+    SysFixture f;
+    write_amd_apu(f);
+    double t = 0;
+    auto c = gp::make_linux_gpu_collector(
+        f.root, [] { return std::unique_ptr<gp::Nvml>(); }, [&] { return t; });
+    f.write("class/drm/card1/device/gpu_busy_percent", "0\n");
+    gp::Snapshot s;
+    for (t = 0; t < 10; t += 1) {
+        c->sample(s, false);
+        REQUIRE(s.gpus.size() == 1);
+        CHECK(s.gpus[0].util.has_value());
+    }
+}
+
 TEST_CASE("linux gpu collector: unknown device falls back to vendor label") {
     SysFixture f;
     const std::string d = "class/drm/card0/device/";

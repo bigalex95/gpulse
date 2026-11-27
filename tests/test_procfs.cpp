@@ -2,6 +2,9 @@
 
 #include "collect/procfs.hpp"
 
+#include <filesystem>
+#include <fstream>
+#include <random>
 #include <string>
 
 using namespace gp::procfs;
@@ -223,4 +226,35 @@ TEST_CASE("procfs: pci_ids_lookup") {
     CHECK(pci_ids_lookup(kPciIds, 0x10DE, 0x1681) == std::optional<std::string>("Some NVIDIA thing"));
     CHECK_FALSE(pci_ids_lookup(kPciIds, 0x1002, 0x9999).has_value());
     CHECK_FALSE(pci_ids_lookup(kPciIds, 0x1022, 0x1681).has_value());
+}
+
+TEST_CASE("procfs: trim, read_file and read_u64") {
+    CHECK(trim("  54000\r\n") == "54000");
+    CHECK(trim(" \t\n").empty());
+
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("gpulse_procfs_" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    auto put = [&](const char* name, const std::string& text) { std::ofstream(dir / name, std::ios::binary) << text; };
+    put("dec", "54000\n");
+    put("hex", "0x10de\n");
+    put("neg", "-5\n");
+    put("junk", "12ab\n");
+    put("empty", "");
+    put("big", std::string(10000, 'x'));
+
+    std::string buf;
+    CHECK(read_file(dir / "big", buf));
+    CHECK(buf.size() == 10000);
+    CHECK(!read_file(dir / "missing", buf));
+    CHECK(buf.empty());
+    CHECK(read_u64(dir / "dec", buf) == 54000u);
+    CHECK(read_u64(dir / "hex", buf, 16) == 0x10DEu);
+    CHECK(!read_u64(dir / "neg", buf).has_value());
+    CHECK(!read_u64(dir / "junk", buf).has_value());
+    CHECK(!read_u64(dir / "empty", buf).has_value());
+    CHECK(!read_u64(dir / "missing", buf).has_value());
+
+    std::error_code ec;
+    fs::remove_all(dir, ec);
 }

@@ -1,10 +1,12 @@
 #pragma once
 
-// Pure parsers for Linux procfs/sysfs text (and pci.ids). Portable: they take file
+// Parsers for Linux procfs/sysfs text (and pci.ids). Portable: the parsers take file
 // contents, never touch the filesystem, never throw, and skip malformed lines, so they
-// are unit-tested on every OS.
+// are unit-tested on every OS. read_file/read_u64 are the small file helpers the
+// Linux collectors share.
 
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
@@ -12,6 +14,17 @@
 #include <vector>
 
 namespace gp::procfs {
+
+// s without leading/trailing whitespace.
+std::string_view trim(std::string_view s);
+
+// Whole file into `out` (reused buffer). Missing/unreadable -> false, `out` empty.
+// procfs/sysfs files report size 0, so this reads until EOF.
+bool read_file(const std::filesystem::path& p, std::string& out);
+
+// Unsigned integer file content ("54000\n"; base 16 accepts a "0x" prefix).
+// nullopt when absent, empty, negative or not entirely a number.
+std::optional<uint64_t> read_u64(const std::filesystem::path& p, std::string& buf, int base = 10);
 
 struct CpuTimes {
     uint64_t busy = 0, total = 0;

@@ -1,9 +1,11 @@
 #if defined(__linux__)
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -26,37 +28,9 @@ constexpr uint64_t kProcMinVram = 32ull * 1024 * 1024;
 constexpr double kProcMinUtil = 0.001;
 constexpr const char* kPciIdsPaths[] = {"/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids"};
 
-// Whole small file into `out` (reused). Missing/unreadable -> false, `out` empty.
-bool read_file(const fs::path& p, std::string& out) {
-    out.clear();
-    std::FILE* f = std::fopen(p.c_str(), "rb");
-    if (!f) return false;
-    char buf[4096];
-    for (;;) {
-        const std::size_t n = std::fread(buf, 1, sizeof buf, f);
-        out.append(buf, n);
-        if (n < sizeof buf) break;
-    }
-    std::fclose(f);
-    return true;
-}
-
-std::string_view trim(std::string_view s) {
-    const auto b = s.find_first_not_of(" \t\r\n");
-    if (b == std::string_view::npos) return {};
-    return s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);
-}
-
-// Unsigned integer file content in `base` ("0x1002", "37"); nullopt when absent/garbage.
-std::optional<unsigned long long> read_ull(const fs::path& p, std::string& buf, int base = 10) {
-    if (!read_file(p, buf)) return std::nullopt;
-    const std::string s(trim(buf));
-    if (s.empty() || s[0] == '-') return std::nullopt;
-    char* end = nullptr;
-    const unsigned long long v = std::strtoull(s.c_str(), &end, base);
-    if (end == s.c_str() || *end != '\0') return std::nullopt;
-    return v;
-}
+using procfs::read_file;
+using procfs::read_u64;
+using procfs::trim;
 
 // "card0" -> 0; connectors ("card0-eDP-1") and anything else -> -1.
 long card_number(std::string_view name) {
@@ -84,6 +58,7 @@ struct Card {
     bool name_from_nvml = false;
     bool integrated = false;
     fs::path hwmon;        // first device/hwmon/hwmon* (AMD); empty when none
+    std::optional<double> last_active, last_probe;  // linux_dgpu_poll state (discrete only)
 };
 
 // PCI GPUs under sys_root/class/drm in card-number order, duplicates (same bus id)
@@ -105,9 +80,9 @@ std::vector<Card> enumerate_cards(const fs::path& sys_root) {
     for (const auto& [num, dir] : dirs) {
         Card c;
         c.dev = dir / "device";
-        const auto vid = read_ull(c.dev / "vendor", buf, 16);
+        const auto vid = read_u64(c.dev / "vendor", buf, 16);
         if (!vid || *vid > 0xFFFF) continue;  // not a PCI device (simpledrm, vgem, ...)
-        const auto did = read_ull(c.dev / "device", buf, 16).value_or(0) & 0xFFFF;
+        const auto did = read_u64(c.dev / "device", buf, 16).value_or(0) & 0xFFFF;
         c.vendor = vendor_from_pci(static_cast<uint16_t>(*vid));
         if (read_file(c.dev / "uevent", buf)) {
             std::string_view rest = buf;
@@ -144,7 +119,7 @@ std::vector<Card> enumerate_cards(const fs::path& sys_root) {
 
         uint64_t vram_total = 0;
         if (c.vendor == GpuVendor::Amd) {
-            vram_total = read_ull(c.dev / "mem_info_vram_total", buf).value_or(0);
+            vram_total = read_u64(c.dev / "mem_info_vram_total", buf).value_or(0);
             std::vector<fs::path> hw;
             fs::directory_iterator h(c.dev / "hwmon", ec), hend;
             for (; !ec && h != hend; h.increment(ec)) hw.push_back(h->path());
@@ -161,7 +136,12 @@ std::vector<Card> enumerate_cards(const fs::path& sys_root) {
 
 class LinuxGpuCollector final : public GpuCollector {
 public:
-    LinuxGpuCollector(fs::path sys_root, NvmlLoader load) : load_(std::move(load)) {
+    LinuxGpuCollector(fs::path sys_root, NvmlLoader load, std::function<double()> now)
+        : load_(std::move(load)), now_(std::move(now)) {
+        if (!now_) {
+            const auto t0 = std::chrono::steady_clock::now();
+            now_ = [t0] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+        }
         try {
             cards_ = enumerate_cards(sys_root);
         } catch (...) {
@@ -174,19 +154,30 @@ public:
         snap.gpus.clear();
         if (include_procs) snap.gpu_procs.clear();
         try {
+            const double now = now_();
             snap.gpus.reserve(cards_.size());
+            // Every card is pushed, polled or not, so gpu_procs' gpu_index = i matches
+            // the card's position in snap.gpus.
             for (std::size_t i = 0; i < cards_.size(); ++i) {
                 Card& c = cards_[i];
                 GpuSample g;
                 g.vendor = c.vendor;
                 g.integrated = c.integrated;
-                // Runtime-suspended card: querying it (NVML or amdgpu sysfs metrics) would
-                // wake it, so it is listed by name only.
-                std::string status;
-                read_file(c.dev / "power" / "runtime_status", status);
-                const bool allowed = linux_nvml_allowed(status);
-                if (allowed && c.vendor == GpuVendor::Nvidia) sample_nvidia(c, g, include_procs, i, snap);
-                else if (allowed && c.vendor == GpuVendor::Amd) sample_amd(c, g);
+                if (c.vendor == GpuVendor::Nvidia || c.vendor == GpuVendor::Amd) {
+                    // Runtime-suspended card: querying it (NVML or amdgpu sysfs metrics)
+                    // would wake it. An awake idle dGPU is only probed every 30 s so its
+                    // autosuspend timer can expire (linux_dgpu_poll); integrated GPUs are
+                    // always powered and polled every tick. Not polled -> name only.
+                    std::string status;
+                    read_file(c.dev / "power" / "runtime_status", status);
+                    const bool poll = c.integrated ? linux_nvml_allowed(status)
+                                                   : linux_dgpu_poll(status, now, c.last_active, c.last_probe);
+                    if (poll) {
+                        const bool active = c.vendor == GpuVendor::Nvidia ? sample_nvidia(c, g, include_procs, i, snap)
+                                                                          : sample_amd(c, g);
+                        if (active) c.last_active = now;
+                    }
+                }
                 g.name = c.name;
                 snap.gpus.push_back(std::move(g));
             }
@@ -196,20 +187,26 @@ public:
     }
 
 private:
-    void sample_nvidia(Card& c, GpuSample& g, bool include_procs, std::size_t index, Snapshot& snap) {
+    // Fills NVML metrics (and processes on include_procs ticks). True when the card
+    // is active: util >= kNvmlActiveUtil or a process holds VRAM on it.
+    bool sample_nvidia(Card& c, GpuSample& g, bool include_procs, std::size_t index, Snapshot& snap) {
         if (!nvml_tried_) {
             nvml_tried_ = true;
             if (load_) nvml_ = load_();
         }
-        if (!nvml_ || c.bus_id.empty()) return;
+        if (!nvml_ || c.bus_id.empty()) return false;
         // By PCI bus id: NVML initialises only this GPU, never a suspended sibling.
         const auto d = nvml_->device_by_pci(c.bus_id);
-        if (!d) return;
+        if (!d) return false;
         if (!d->name.empty() && !c.name_from_nvml) {
             c.name = d->name;
             c.name_from_nvml = true;
         }
-        if (d->util_valid) g.util = d->util;
+        bool active = false;
+        if (d->util_valid) {
+            g.util = d->util;
+            active = d->util >= kNvmlActiveUtil;
+        }
         if (d->mem_valid) {
             g.vram_used = d->mem_used;
             g.vram_total = d->mem_total;
@@ -220,41 +217,50 @@ private:
         g.clock_core_mhz = d->clock_core;
         g.clock_mem_mhz = d->clock_mem;
         g.pstate = d->pstate;
-        if (!include_procs) return;
+        if (!include_procs) return active;
         for (auto& p : nvml_->processes_by_pci(c.bus_id)) {
+            if (p.vram.value_or(0) > 0) active = true;
             if (p.util < kProcMinUtil && p.vram.value_or(0) < kProcMinVram) continue;
             snap.gpu_procs.push_back(
                 {p.pid, process_name(p.pid), static_cast<int>(index), std::move(p.engine), p.util, p.vram});
         }
+        return active;
     }
 
-    void sample_amd(const Card& c, GpuSample& g) {
-        if (auto busy = read_ull(c.dev / "gpu_busy_percent", buf_))
+    // amdgpu sysfs metrics. True when gpu_busy_percent >= kNvmlActiveUtil.
+    bool sample_amd(const Card& c, GpuSample& g) {
+        bool active = false;
+        if (auto busy = read_u64(c.dev / "gpu_busy_percent", buf_)) {
             g.util = std::min(1.0, static_cast<double>(*busy) / 100.0);
-        const auto total = read_ull(c.dev / "mem_info_vram_total", buf_);
-        const auto used = read_ull(c.dev / "mem_info_vram_used", buf_);
+            active = *g.util >= kNvmlActiveUtil;
+        }
+        const auto total = read_u64(c.dev / "mem_info_vram_total", buf_);
+        const auto used = read_u64(c.dev / "mem_info_vram_used", buf_);
         if (total && *total > 0) g.vram_total = *total;
         if (used) g.vram_used = *used;
         if (c.integrated)
-            if (auto gtt = read_ull(c.dev / "mem_info_gtt_used", buf_)) g.shared_used = *gtt;
-        if (c.hwmon.empty()) return;
-        if (auto mc = read_ull(c.hwmon / "temp1_input", buf_)) g.temp_c = static_cast<double>(*mc) / 1000.0;
-        auto uw = read_ull(c.hwmon / "power1_average", buf_);
-        if (!uw) uw = read_ull(c.hwmon / "power1_input", buf_);
+            if (auto gtt = read_u64(c.dev / "mem_info_gtt_used", buf_)) g.shared_used = *gtt;
+        if (c.hwmon.empty()) return active;
+        if (auto mc = read_u64(c.hwmon / "temp1_input", buf_)) g.temp_c = static_cast<double>(*mc) / 1000.0;
+        auto uw = read_u64(c.hwmon / "power1_average", buf_);
+        if (!uw) uw = read_u64(c.hwmon / "power1_input", buf_);
         if (uw) g.power_w = static_cast<double>(*uw) / 1e6;
+        return active;
     }
 
     NvmlLoader load_;
+    std::function<double()> now_;  // seconds, monotonic
     std::vector<Card> cards_;
-    std::unique_ptr<Nvml> nvml_;  // loaded the first time an NVIDIA card is allowed
+    std::unique_ptr<Nvml> nvml_;  // loaded the first time an NVIDIA card is polled
     bool nvml_tried_ = false;
     std::string buf_;  // reused file buffer
 };
 
 }  // namespace
 
-std::unique_ptr<GpuCollector> make_linux_gpu_collector(std::filesystem::path sys_root, NvmlLoader load_nvml) {
-    return std::make_unique<LinuxGpuCollector>(std::move(sys_root), std::move(load_nvml));
+std::unique_ptr<GpuCollector> make_linux_gpu_collector(std::filesystem::path sys_root, NvmlLoader load_nvml,
+                                                       std::function<double()> now) {
+    return std::make_unique<LinuxGpuCollector>(std::move(sys_root), std::move(load_nvml), std::move(now));
 }
 
 std::unique_ptr<GpuCollector> GpuCollector::create() { return make_linux_gpu_collector(); }

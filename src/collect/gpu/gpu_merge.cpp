@@ -4,6 +4,8 @@
 #include <charconv>
 #include <map>
 
+#include "collect/procfs.hpp"
+
 namespace gp {
 
 namespace {
@@ -119,21 +121,24 @@ GpuVendor vendor_from_pci(uint16_t vendor_id) {
     }
 }
 
-namespace {
-std::string_view trim_ws(std::string_view s) {
-    const auto b = s.find_first_not_of(" \t\r\n");
-    if (b == std::string_view::npos) return {};
-    return s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);
-}
-}  // namespace
-
 bool linux_nvml_allowed(std::string_view runtime_status) {
-    const std::string_view s = trim_ws(runtime_status);
+    const std::string_view s = procfs::trim(runtime_status);
     return s != "suspended" && s != "suspending";
 }
 
+bool linux_dgpu_poll(std::string_view runtime_status, double now_s, std::optional<double>& last_active_s,
+                     std::optional<double>& last_probe_s, double hold_s, double probe_s) {
+    if (!linux_nvml_allowed(runtime_status)) return false;
+    if (last_active_s && now_s - *last_active_s < hold_s) return true;
+    if (!last_probe_s || now_s - *last_probe_s >= probe_s) {
+        last_probe_s = now_s;
+        return true;
+    }
+    return false;
+}
+
 std::string normalize_pci_bus_id(std::string_view id) {
-    id = trim_ws(id);
+    id = procfs::trim(id);
     if (id.empty()) return {};
     std::string out(id);
     for (char& c : out)

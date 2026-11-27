@@ -83,16 +83,6 @@ struct Adapter {
     bool integrated = false;
 };
 
-GpuVendor vendor_of(UINT id) {
-    switch (id) {
-        case 0x10DE: return GpuVendor::Nvidia;
-        case 0x1002:
-        case 0x1022: return GpuVendor::Amd;
-        case 0x8086: return GpuVendor::Intel;
-        default: return GpuVendor::Other;
-    }
-}
-
 // Hardware adapters in DXGI order, software/Microsoft adapters and duplicate LUIDs
 // skipped, then stably reordered: discrete first, integrated after.
 std::vector<Adapter> enumerate_adapters() {
@@ -112,7 +102,7 @@ std::vector<Adapter> enumerate_adapters() {
         Adapter ad;
         ad.name = wide_to_utf8(d.Description);
         ad.luid = luid;
-        ad.vendor = vendor_of(d.VendorId);
+        ad.vendor = d.VendorId > 0xFFFF ? GpuVendor::Other : vendor_from_pci(static_cast<uint16_t>(d.VendorId));
         ad.dedicated = d.DedicatedVideoMemory;
         ad.integrated = guess_integrated(ad.vendor, ad.dedicated);
         out.push_back(std::move(ad));

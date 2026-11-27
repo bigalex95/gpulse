@@ -36,10 +36,6 @@ public:
     // so this wakes all of them; prefer device_by_pci() to target one card.
     std::vector<Device> devices();
 
-    // Device count (nvmlDeviceGetCount_v2); 0 on failure. Touches no device.
-    std::size_t count();
-    // One device by NVML index, without querying any other device.
-    std::optional<Device> device(std::size_t index);
     // One device by PCI bus id ("0000:01:00.0", any case/domain width) via the
     // optional nvmlDeviceGetHandleByPciBusId_v2: only that GPU is initialised.
     // nullopt when the symbol is missing or no device has that id.
