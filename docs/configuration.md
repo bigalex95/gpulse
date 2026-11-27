@@ -23,11 +23,12 @@ key = value
 
 - One `key = value` per line; spaces around `=` are optional. A UTF-8 BOM is accepted.
 - Keys are case-sensitive. Values of `graph_style`, `temp_unit`, `shown_panels` and
-  `panel_order` are not.
+  `panel_order` are not, and neither is `auto` for `gpu`.
 - Unknown keys are ignored and kept when gpulse rewrites the file.
-- When gpulse saves a setting (a key press or the options menu), it changes only the
-  value of that line and keeps your comments, unknown keys and line order. Missing keys
-  are appended with their comment.
+- When gpulse saves a setting (a key press or the options menu), it rewrites the known
+  keys in place, normalized (e.g. `AUTO` becomes `auto`, invalid values are replaced
+  by their defaults), and keeps your comments, unknown keys and line order. Missing
+  keys are appended with their comment.
 
 ## Keys
 
@@ -39,7 +40,7 @@ key = value
 | `panel_order` | `cpu gpu mem io procs` | the same names, each at most once | Panel order in one-column mode, space separated |
 | `graph_style` | `braille` | `braille`, `block` | Graph style: braille or block |
 | `temp_unit` | `c` | `c`, `f` | Temperature unit: c or f |
-| `gpu` | `auto` | `auto` or an adapter index `0`, `1`, ... | GPU to show: auto or adapter index (0, 1, ...) |
+| `gpu` | `auto` | `auto` or a non-negative adapter index `0`, `1`, ... | GPU to show: auto or adapter index (0, 1, ...) |
 | `font_size` | `10` | integer `6`–`32` | Font size used by --install-shortcut (6-32) |
 
 Notes:
@@ -49,7 +50,10 @@ Notes:
   not list keep their default relative order after the listed ones. The two-column
   arrangement is fixed.
 - `gpu = auto` shows the primary (discrete) GPU in the GPU panel; an index picks a
-  specific adapter. The options menu cycles through the available adapters.
+  specific adapter (adapters are numbered from `0`, discrete ones first, then
+  integrated ones). An index with no matching adapter (e.g. `gpu = 3` on a machine
+  with two GPUs) behaves like `auto`. The options menu cycles through the available
+  adapters.
 - `font_size` is not used by the monitor itself; it is the default for
   `--install-shortcut` on Windows.
 
@@ -90,6 +94,7 @@ shows a warning in the form `<key>: <value> <problem>, using <default>`, for exa
 interval_ms: 99999 out of range (250-5000), using 1000
 graph_style: dots is not braille or block, using braille
 shown_panels: cpu ram contains unknown panel 'ram', using cpu gpu mem io procs
+gpu: RTX 3050 is not auto or a GPU index, using auto
 ```
 
 An empty value gives `<key>: empty value, using <default>`. A `theme` that names no

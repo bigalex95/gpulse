@@ -20,8 +20,8 @@ for Windows, Linux and macOS.
 - **No drivers, no admin:** gpulse reads only what the OS exposes to a normal user.
   See [Privacy and safety](#privacy-and-safety).
 - **Light footprint:** about 5 MB working set, 10.6 MB private memory and 0.47 s of CPU
-  time per minute (under 1 % of one core) at the default 1 s interval, measured on a
-  Ryzen 7 7735HS laptop under Windows 11 with the machine fully loaded.
+  time per minute (under 1 % of one core), measured on a Ryzen 7 7735HS laptop under
+  Windows 11 at the default 1 s interval, while other processes kept the CPU busy.
 
 Metrics the OS does not provide are hidden, never drawn as fake zeros.
 
@@ -51,7 +51,7 @@ upgrades in place. The macOS installer clears the quarantine attribute on the bi
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `GPULSE_VERSION` | Release to install (Windows installer), e.g. `0.1.0` | `latest` |
+| `GPULSE_VERSION` | Release to install, e.g. `0.1.0` | `latest` |
 | `GPULSE_INSTALL_DIR` | Install directory | `%LOCALAPPDATA%\Programs\gpulse` / `~/.local/bin` |
 | `GPULSE_REPO` | GitHub repository to download from | `OWNER/gpulse` |
 
@@ -60,10 +60,12 @@ $env:GPULSE_VERSION = '0.1.0'; irm https://raw.githubusercontent.com/OWNER/gpuls
 ```
 
 ```sh
+curl -fsSL https://raw.githubusercontent.com/OWNER/gpulse/main/install.sh | GPULSE_VERSION=0.1.0 sh
+# or
 curl -fsSL https://raw.githubusercontent.com/OWNER/gpulse/main/install.sh | sh -s -- --version 0.1.0
 ```
 
-`install.sh` also accepts `--prefix DIR` and `--source DIR` (install from a local
+Explicit options win over the variables. `install.sh` also accepts `--prefix DIR` and `--source DIR` (install from a local
 archive and `SHA256SUMS.txt`); `install.ps1` accepts `-Version`, `-InstallDir` and
 `-Source` when run as a script.
 
@@ -81,6 +83,9 @@ Linux and macOS (removes the binary; `~/.config/gpulse` is kept):
 ```sh
 curl -fsSL https://raw.githubusercontent.com/OWNER/gpulse/main/install.sh | sh -s -- --uninstall
 ```
+
+If you installed with `--prefix DIR` (or `GPULSE_INSTALL_DIR`), pass the same
+`--prefix DIR` (or variable) to `--uninstall`.
 
 ### Manual download
 
@@ -113,6 +118,8 @@ before the first run.
 Planned: winget, Scoop, Homebrew tap, AUR.
 
 ## Usage
+
+Summary of `gpulse --help`:
 
 ```text
 gpulse [options]
@@ -193,7 +200,8 @@ described in [docs/themes.md](docs/themes.md).
 | Per-process GPU usage | all adapters (PDH) | NVIDIA only | — |
 
 "—" means the metric is hidden on that OS. macOS support is best-effort until it is
-verified on real hardware; it is built and tested in CI on every push.
+verified on real hardware; it is built and tested in CI on every push to `main` and
+every pull request.
 
 ## Privacy and safety
 

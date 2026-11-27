@@ -75,13 +75,15 @@ second. Do not touch a GPU that is asleep (see the runtime-PM check in
 ## Regenerating the screenshot
 
 `docs/screenshot.svg` is rendered from the demo collector by a test case, so it is
-deterministic. After a UI change, build and run:
+deterministic. After a UI change, build and run from the repository root:
 
 ```sh
 # Windows (Git Bash)
 GPULSE_RENDER_DIR=docs build/win/tests/Release/gpulse_tests -tc="svg: README screenshot*"
 # Linux
 GPULSE_RENDER_DIR=docs build/unix/tests/gpulse_tests -tc="svg: README screenshot*"
+# macOS
+GPULSE_RENDER_DIR=docs build/macos/tests/gpulse_tests -tc="svg: README screenshot*"
 ```
 
 The test (`tests/test_svg.cpp`) does nothing unless `GPULSE_RENDER_DIR` is set.
