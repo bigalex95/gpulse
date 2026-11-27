@@ -31,7 +31,18 @@ struct ProcPerf {
     LARGE_INTEGER dpc, interrupt;
     ULONG interrupt_count;
 };
+// SYSTEM_PAGEFILE_INFORMATION; sizes are in pages.
+struct PageFileInfo {
+    ULONG next_entry_offset;
+    ULONG total_size, total_in_use, peak_usage;
+    struct {
+        USHORT length, maximum_length;
+        PWSTR buffer;
+    } name;
+};
 constexpr ULONG kSystemProcessorPerformanceInformation = 8;
+constexpr ULONG kSystemPageFileInformation = 18;
+constexpr LONG kStatusInfoLengthMismatch = static_cast<LONG>(0xC0000004L);
 using NtQsiFn = LONG(WINAPI*)(ULONG, PVOID, ULONG, PULONG);
 
 constexpr wchar_t kCpuKey[] = L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
@@ -82,8 +93,22 @@ struct IfPick {
     std::string alias;
 };
 
-// Primary interface: up, not loopback/tunnel/filter layer, highest total octets.
-IfPick pick_interface() {
+// Interface the routing table uses toward a public IPv4 (no traffic is sent);
+// 0 when there is no route.
+uint64_t route_luid() {
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr.S_un.S_un_b = {8, 8, 8, 8};
+    DWORD index = 0;
+    if (GetBestInterfaceEx(reinterpret_cast<sockaddr*>(&dst), &index) != NO_ERROR) return 0;
+    NET_LUID luid{};
+    if (ConvertInterfaceIndexToLuid(index, &luid) != NO_ERROR) return 0;
+    return luid.Value;
+}
+
+// Primary interface: the routed one (preferred_luid) when it is up; otherwise
+// up, not loopback/tunnel/filter layer, highest total octets.
+IfPick pick_interface(uint64_t preferred_luid) {
     IfPick best;
     MIB_IF_TABLE2* table = nullptr;
     if (GetIfTable2(&table) != NO_ERROR || !table) return best;
@@ -92,6 +117,10 @@ IfPick pick_interface() {
     for (ULONG i = 0; i < table->NumEntries; ++i) {
         const MIB_IF_ROW2& r = table->Table[i];
         if (r.OperStatus != IfOperStatusUp) continue;
+        if (preferred_luid != 0 && r.InterfaceLuid.Value == preferred_luid) {
+            best_row = &r;
+            break;
+        }
         if (r.Type == IF_TYPE_SOFTWARE_LOOPBACK || r.Type == IF_TYPE_TUNNEL) continue;
         // Lightweight filter layers (WFP, QoS) mirror the real adapter's counters.
         if (r.InterfaceAndOperStatusFlags.FilterInterface) continue;
@@ -125,17 +154,32 @@ public:
         pdh_.add(L"\\LogicalDisk(*)\\Disk Read Bytes/sec", "disk_r");
         pdh_.add(L"\\LogicalDisk(*)\\Disk Write Bytes/sec", "disk_w");
 
+        SYSTEM_INFO si{};
+        GetSystemInfo(&si);
+        page_size_ = si.dwPageSize;
+
         // Prime every delta-based source so the first sample() already has rates.
         pdh_.collect();
         read_cpu_times(prev_cpu_);
-        net_prev_ = pick_interface();
-        net_prev_t_ = Clock::now();
+        const auto now = Clock::now();
+        refresh_route(now);
+        net_prev_ = pick_interface(route_luid_);
+        net_prev_t_ = now;
     }
 
     void sample(Snapshot& snap) override {
-        pdh_.collect();
+        // A reused Snapshot must not keep or duplicate data from the last sample.
+        snap.cpu.freq_ghz.reset();
+        snap.cpu.temp_c.reset();
+        snap.mem = MemSample{};
+        snap.disks.clear();
+        snap.net.reset();
+        snap.battery.reset();
+
+        pdh_ok_ = pdh_.collect();
         sample_cpu(snap.cpu);
         sample_mem(snap.mem);
+        sample_swap(snap.mem);
         sample_disks(snap.disks);
         sample_net(snap.net);
         sample_battery(snap.battery);
@@ -149,13 +193,44 @@ private:
         for (;;) {
             ULONG got = 0;
             const auto bytes = static_cast<ULONG>(out.size() * sizeof(ProcPerf));
-            if (ntqsi_(kSystemProcessorPerformanceInformation, out.data(), bytes, &got) == 0) {
+            const LONG st = ntqsi_(kSystemProcessorPerformanceInformation, out.data(), bytes, &got);
+            if (st == 0) {
                 out.resize(got / sizeof(ProcPerf));
                 return true;
             }
-            if (out.size() >= 4096) return false;
+            if (st != kStatusInfoLengthMismatch || out.size() >= 4096) return false;
             out.resize(out.size() * 2);  // buffer too small: grow
         }
+    }
+
+    // Pagefile usage from SystemPageFileInformation; no pagefile -> swap fields stay empty.
+    void sample_swap(MemSample& mem) {
+        if (!ntqsi_ || page_size_ == 0) return;
+        if (pf_buf_.empty()) pf_buf_.resize(1024);
+        for (;;) {
+            ULONG got = 0;
+            const LONG st = ntqsi_(kSystemPageFileInformation, pf_buf_.data(),
+                                   static_cast<ULONG>(pf_buf_.size()), &got);
+            if (st == kStatusInfoLengthMismatch && pf_buf_.size() < 64 * 1024) {
+                pf_buf_.resize(std::max<std::size_t>(pf_buf_.size() * 2, got));
+                continue;
+            }
+            if (st != 0 || got < sizeof(PageFileInfo)) return;
+            break;
+        }
+        uint64_t total_pages = 0, used_pages = 0;
+        std::size_t off = 0;
+        for (;;) {
+            if (off + sizeof(PageFileInfo) > pf_buf_.size()) break;
+            const auto* pf = reinterpret_cast<const PageFileInfo*>(pf_buf_.data() + off);
+            total_pages += pf->total_size;
+            used_pages += pf->total_in_use;
+            if (pf->next_entry_offset == 0) break;
+            off += pf->next_entry_offset;
+        }
+        if (total_pages == 0) return;
+        mem.swap_total = total_pages * page_size_;
+        mem.swap_used = used_pages * page_size_;
     }
 
     void sample_cpu(CpuSample& cpu) {
@@ -182,7 +257,7 @@ private:
         if (ok) prev_cpu_.swap(cur_cpu_);
         cpu.cores = cores_;
         cpu.total = total_;
-        if (has_perf_ && base_mhz_ > 0)
+        if (pdh_ok_ && has_perf_ && base_mhz_ > 0)
             if (auto p = pdh_.value("perf")) cpu.freq_ghz = base_mhz_ * (*p / 100.0) / 1000.0;
     }
 
@@ -202,16 +277,14 @@ private:
         const uint64_t commit_limit = static_cast<uint64_t>(pi.CommitLimit) * page;
         mem.commit_used = commit_used;
         mem.commit_limit = commit_limit;
-        // Pagefile size = commit limit - RAM; swap in use = commit not backed by RAM.
-        const uint64_t swap_total = commit_limit > mem.total ? commit_limit - mem.total : 0;
-        const uint64_t swap_used = commit_used > mem.used ? commit_used - mem.used : 0;
-        mem.swap_total = swap_total;
-        mem.swap_used = std::min(swap_used, swap_total);
     }
 
     void sample_disks(std::vector<DiskSample>& disks) {
-        const PdhArray reads = pdh_.array("disk_r");
-        const PdhArray writes = pdh_.array("disk_w");
+        PdhArray reads, writes;  // empty when the PDH collect failed: rates stay hidden
+        if (pdh_ok_) {
+            reads = pdh_.array("disk_r");
+            writes = pdh_.array("disk_w");
+        }
 
         wchar_t drives[256];
         const DWORD n = GetLogicalDriveStringsW(static_cast<DWORD>(std::size(drives)), drives);
@@ -235,10 +308,9 @@ private:
     // or when the primary interface changes.
     void refresh_ip(uint64_t luid, Clock::time_point now) {
         if (ip_valid_ && luid == ip_luid_ && now - ip_time_ < kAdapterRefresh) return;
-        ip_valid_ = true;
+        if (luid != ip_luid_) ip_.clear();  // never show another interface's address
         ip_luid_ = luid;
-        ip_time_ = now;
-        ip_.clear();
+        ip_valid_ = false;  // set only when GetAdaptersAddresses succeeds
         constexpr ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
                                 GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_FRIENDLY_NAME;
         if (gaa_buf_.empty()) gaa_buf_.resize(16 * 1024);
@@ -251,6 +323,9 @@ private:
                 continue;
             }
             if (st != NO_ERROR) return;
+            ip_valid_ = true;
+            ip_time_ = now;
+            ip_.clear();
             for (auto* a = head; a; a = a->Next) {
                 if (a->Luid.Value != luid) continue;
                 for (auto* u = a->FirstUnicastAddress; u; u = u->Next)
@@ -264,9 +339,18 @@ private:
         }
     }
 
+    // Routed interface toward the internet, re-queried at most every 10 s.
+    void refresh_route(Clock::time_point now) {
+        if (route_valid_ && now - route_time_ < kAdapterRefresh) return;
+        route_valid_ = true;
+        route_time_ = now;
+        route_luid_ = route_luid();
+    }
+
     void sample_net(std::optional<NetSample>& net) {
         const auto now = Clock::now();
-        const IfPick cur = pick_interface();
+        refresh_route(now);
+        const IfPick cur = pick_interface(route_luid_);
         if (cur.found) {
             NetSample s;
             s.iface = cur.alias;
@@ -295,6 +379,9 @@ private:
     DWORD base_mhz_ = 0;
     PdhQuery pdh_;
     bool has_perf_ = false;
+    bool pdh_ok_ = false;
+    uint64_t page_size_ = 0;
+    std::vector<unsigned char> pf_buf_;  // SystemPageFileInformation, reused
 
     std::vector<ProcPerf> prev_cpu_, cur_cpu_;
     std::vector<double> cores_;
@@ -302,6 +389,9 @@ private:
 
     IfPick net_prev_;
     Clock::time_point net_prev_t_;
+    bool route_valid_ = false;
+    uint64_t route_luid_ = 0;
+    Clock::time_point route_time_;
     bool ip_valid_ = false;
     uint64_t ip_luid_ = 0;
     Clock::time_point ip_time_;

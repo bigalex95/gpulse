@@ -72,6 +72,23 @@ TEST_CASE("windows system collector smoke") {
     }
 }
 
+TEST_CASE("windows system collector: reused snapshot holds no stale data") {
+    auto c = gp::SystemCollector::create();
+    REQUIRE(c != nullptr);
+    gp::Snapshot s;
+    c->sample(s);
+    const auto disks = s.disks.size();
+    const bool has_battery = s.battery.has_value();
+    c->sample(s);
+    CHECK(s.disks.size() == disks);
+    CHECK(s.battery.has_value() == has_battery);
+    // Swap comes from the pagefile list: when present it never exceeds its size.
+    if (s.mem.swap_total) {
+        REQUIRE(s.mem.swap_used.has_value());
+        CHECK(*s.mem.swap_used <= *s.mem.swap_total);
+    }
+}
+
 TEST_CASE("pdh query: english counter path works on any locale") {
     gp::PdhQuery q;
     REQUIRE(q.add(L"\\Processor Information(_Total)\\% Processor Time", "cpu"));
