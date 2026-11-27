@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include <ftxui/screen/string.hpp>
+
 #include "core/utf8.hpp"
 
 namespace gp {
@@ -33,25 +35,35 @@ int Painter::put(int x, int y, std::string_view utf8, Rgb fg, std::optional<Rgb>
     };
 
     long long xx = x;
+    long long last = -1;  // cell holding the last glyph this call wrote in full
     for (const auto g : utf8_glyphs(utf8)) {
         const int w = glyph_width(utf8_codepoint(g));
         if (w == 0) {
-            // Combining mark: joins the previous cell (its lead if that is a wide tail).
-            long long prev = xx - 1;
-            if (in(prev) && row[prev].glyph.empty() && prev > 0) --prev;
-            if (in(prev)) row[prev].glyph.append(g);
+            // Combining mark: joins the glyph this call just wrote, only if FTXUI
+            // agrees it adds no width there; otherwise (or with nothing before) dropped.
+            if (last >= 0) {
+                std::string& prev = row[last].glyph;
+                const int before = ftxui::string_width(prev);
+                const std::size_t len = prev.size();
+                prev.append(g);
+                if (ftxui::string_width(prev) != before) prev.resize(len);
+            }
         } else if (w == 1) {
+            last = -1;
             if (in(xx)) {
                 unpair(xx);
                 write(xx, g);
+                last = xx;
             }
         } else {
+            last = -1;
             const bool lead = in(xx), tail = in(xx + 1);
             if (lead) unpair(xx);
             if (tail) unpair(xx + 1);
             if (lead && tail) {
                 write(xx, g);
                 write(xx + 1, "");
+                last = xx;
             } else if (lead || tail) {
                 write(lead ? xx : xx + 1, " ");  // half clipped by an edge
             }

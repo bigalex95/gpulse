@@ -30,7 +30,8 @@ public:
 
     // Writes glyphs starting at (x, y). A wide glyph (glyph_width 2) fills cell x and
     // marks x+1 with an empty glyph ""; if an edge clips one half, the visible half
-    // becomes " ". Combining marks join the previous cell (dropped at x=0).
+    // becomes " ". A combining mark joins the glyph this same call wrote just before
+    // it (if ftxui::string_width of that cell stays the same); otherwise it is dropped.
     // Overwriting either half of an existing wide glyph blanks the other half. Sets fg
     // and bold on every written cell; bg only when given (otherwise the cell keeps its
     // bg). Returns the number of cells advanced (utf8_width), including clipped cells.

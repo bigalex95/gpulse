@@ -17,6 +17,7 @@
 #include "core/history.hpp"
 #include "ui/dashboard.hpp"
 #include "ui/painter.hpp"
+#include "ui/screen_copy.hpp"
 
 namespace gp {
 
@@ -40,23 +41,7 @@ public:
         if (w <= 0 || h <= 0) return;
         Painter p(w, h);
         draw_(p);
-        for (int y = 0; y < h; ++y) {
-            const int sy = box_.y_min + y;
-            if (sy < 0 || sy >= screen.dimy()) continue;
-            for (int x = 0; x < w; ++x) {
-                const int sx = box_.x_min + x;
-                if (sx < 0 || sx >= screen.dimx()) continue;
-                const Cell& c = p.at(x, y);
-                const Rgb bg = c.bg.value_or(bg_);
-                ftxui::Cell& out = screen.CellAt(sx, sy);
-                // A wide glyph's tail cell is "": FTXUI's own convention for the
-                // second half of a fullwidth character (Screen::ToString skips it).
-                out.character = c.glyph;
-                out.foreground_color = ftxui::Color::RGB(c.fg.r, c.fg.g, c.fg.b);
-                out.background_color = ftxui::Color::RGB(bg.r, bg.g, bg.b);
-                out.bold = c.bold;
-            }
-        }
+        copy_to_screen(p, screen, box_.x_min, box_.y_min, bg_);
     }
 
 private:

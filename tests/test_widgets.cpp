@@ -4,9 +4,13 @@
 #include <string>
 #include <vector>
 
+#include <ftxui/screen/screen.hpp>
+#include <ftxui/screen/string.hpp>
+
 #include "core/color.hpp"
 #include "core/utf8.hpp"
 #include "ui/painter.hpp"
+#include "ui/screen_copy.hpp"
 #include "ui/theme.hpp"
 #include "ui/widgets.hpp"
 
@@ -32,11 +36,44 @@ TEST_CASE("utf8: glyphs, width, truncate") {
     CHECK(gp::utf8_truncate(bad, 2) == "a…");
 }
 
+TEST_CASE("utf8: glyph_width follows ftxui::string_width") {
+    // Every non-control code point in the BMP and the emoji/CJK-ext planes.
+    auto enc = [](char32_t cp) {
+        std::string s;
+        if (cp < 0x80) s += static_cast<char>(cp);
+        else if (cp < 0x800) {
+            s += static_cast<char>(0xC0 | (cp >> 6));
+            s += static_cast<char>(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000) {
+            s += static_cast<char>(0xE0 | (cp >> 12));
+            s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+            s += static_cast<char>(0x80 | (cp & 0x3F));
+        } else {
+            s += static_cast<char>(0xF0 | (cp >> 18));
+            s += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+            s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+            s += static_cast<char>(0x80 | (cp & 0x3F));
+        }
+        return s;
+    };
+    int mismatches = 0;
+    for (char32_t cp = 0xA0; cp < 0x30000; ++cp) {
+        if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+        const std::string s = enc(cp);
+        if (gp::glyph_width(cp) != ftxui::string_width(s)) ++mismatches;
+        if (static_cast<int>(gp::utf8_width(s)) != ftxui::string_width(s)) ++mismatches;
+    }
+    CHECK(mismatches == 0);
+    CHECK(gp::glyph_width(char32_t{0x1F680}) == 2);  // rocket: wide in FTXUI
+    CHECK(gp::glyph_width(char32_t{0x2705}) == 2);   // check mark button
+    CHECK(gp::glyph_width(char32_t{0x200D}) == 1);   // ZWJ is not combining in FTXUI
+    CHECK(gp::glyph_width(char32_t{0x09}) == 1);     // controls draw as U+FFFD
+    CHECK(gp::glyph_width(char32_t{0x9B}) == 1);
+}
+
 TEST_CASE("utf8: double-width glyphs and combining marks") {
     CHECK(gp::glyph_width(char32_t{0x61}) == 1);     // a
     CHECK(gp::glyph_width(char32_t{0x0301}) == 0);   // combining acute
-    CHECK(gp::glyph_width(char32_t{0x200D}) == 0);   // ZWJ
-    CHECK(gp::glyph_width(char32_t{0xFE0F}) == 0);   // VS16
     CHECK(gp::glyph_width(char32_t{0x65E5}) == 2);   // CJK
     CHECK(gp::glyph_width(char32_t{0xAC00}) == 2);   // Hangul
     CHECK(gp::glyph_width(char32_t{0xFF21}) == 2);   // fullwidth A
@@ -67,6 +104,15 @@ TEST_CASE("utf8: invalid sequences decode as U+FFFD") {
     check_all_fffd("\xF0\x80\x80\xAF");  // overlong 4-byte
     check_all_fffd("\xF4\x90\x80\x80");  // > U+10FFFF
     check_all_fffd("\xFF");
+    check_all_fffd("\t");                // controls are sanitized too
+    check_all_fffd("\n");
+    check_all_fffd("\x1B");
+    check_all_fffd("\x7F");
+    check_all_fffd("\xC2\x85");          // C1 NEL
+    CHECK(gp::utf8_glyphs("\xC2\x85").size() == 1);
+    CHECK(gp::utf8_width("a\tb") == 3);
+    CHECK(gp::utf8_truncate("a\xFF", 5) == "a\xEF\xBF\xBD");  // fits: sanitized copy
+    CHECK(gp::utf8_truncate("a\x1B[31m", 10) == "a\xEF\xBF\xBD[31m");
     CHECK(gp::utf8_glyphs("\xC0\xAF").size() == 2);
     const auto mixed = gp::utf8_glyphs("a\xFFП");
     REQUIRE(mixed.size() == 3);
@@ -142,10 +188,63 @@ TEST_CASE("painter: combining marks join the previous cell") {
     CHECK(p.at(1, 0).glyph == "x");
     CHECK(p.put(0, 0, "\xCC\x81z", {1, 1, 1}) == 1);  // nothing before x=0: dropped
     CHECK(p.at(0, 0).glyph == "z");
+    CHECK(p.put(1, 0, "\xCC\x81", {1, 1, 1}) == 0);  // previous cell not from this put
+    CHECK(p.at(0, 0).glyph == "z");
+    CHECK(p.at(1, 0).glyph == "x");
     p.put(2, 0, "日\xEF\xB8\x8F", {1, 1, 1});  // VS16 after a wide glyph
     CHECK(p.at(2, 0).glyph == "日\xEF\xB8\x8F");
     CHECK(p.at(3, 0).glyph == "");
     CHECK(gp::utf8_width(p.row_text(0)) == 4);
+}
+
+namespace {
+// Paints through the app's copy path into an ftxui::Screen and returns
+// Screen::ToString() split into rows with the SGR escapes removed.
+std::vector<std::string> render_rows(const gp::Painter& p) {
+    ftxui::Screen screen(p.cols(), p.rows());
+    gp::copy_to_screen(p, screen, 0, 0, gp::Rgb{0, 0, 0});
+    const std::string raw = screen.ToString();
+    std::vector<std::string> rows(1);
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '\x1B' && i + 1 < raw.size() && raw[i + 1] == '[') {
+            i += 2;
+            while (i < raw.size() && !(raw[i] >= 0x40 && raw[i] <= 0x7E)) ++i;
+        } else if (raw[i] == '\r' && i + 1 < raw.size() && raw[i + 1] == '\n') {
+            rows.emplace_back();
+            ++i;
+        } else {
+            rows.back() += raw[i];
+        }
+    }
+    return rows;
+}
+}  // namespace
+
+TEST_CASE("painter: wide and joiner glyphs survive the ftxui::Screen path") {
+    const int W = 8;
+    gp::Painter p(W, 7);
+    const gp::Rgb fg{200, 200, 200};
+    p.put(0, 0, "日x", fg);
+    p.put(0, 1, "\xF0\x9F\x9A\x80x", fg);       // rocket U+1F680 + x
+    p.put(0, 2, "a\xE2\x80\x8D" "b", fg);       // a ZWJ b
+    p.put(0, 3, "\xF0\x9F\x96\xA5x", fg);       // desktop computer U+1F5A5 + x
+    p.put(0, 4, "\xE2\x9C\x85x", fg);           // U+2705 + x
+    p.put(W - 1, 5, "日", fg);                  // clipped at the right edge
+    p.put(0, 6, "П─⣿…e\xCC\x81z", fg);          // Cyrillic, box, braille, combining
+    const auto rows = render_rows(p);
+    REQUIRE(rows.size() == 7);
+    CHECK(rows[0].find('x') != std::string::npos);
+    CHECK(rows[1].find('x') != std::string::npos);
+    CHECK(rows[2].find('b') != std::string::npos);
+    CHECK(rows[3].find('x') != std::string::npos);
+    CHECK(rows[4].find('x') != std::string::npos);
+    CHECK(rows[6].find('z') != std::string::npos);
+    for (int y = 0; y < 7; ++y) {
+        CAPTURE(y);
+        CHECK(ftxui::string_width(rows[static_cast<std::size_t>(y)]) == W);
+        CHECK(ftxui::string_width(p.row_text(y)) == W);
+        CHECK(gp::utf8_width(p.row_text(y)) == static_cast<std::size_t>(W));
+    }
 }
 
 TEST_CASE("painter: bg kept unless given") {

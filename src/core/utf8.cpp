@@ -10,6 +10,8 @@
 #include <windows.h>
 #endif
 
+#include <ftxui/screen/string.hpp>
+
 namespace gp {
 
 namespace {
@@ -18,12 +20,16 @@ constexpr std::string_view kReplacement = "\xEF\xBF\xBD";  // U+FFFD
 
 bool cont(unsigned char c) { return (c & 0xC0) == 0x80; }
 
+// C0 (incl. tab/newline), DEL and C1: never drawn as-is in a cell.
+bool is_control(char32_t cp) { return cp < 0x20 || (cp >= 0x7F && cp < 0xA0); }
+
 // Decodes the sequence at s[i]. Returns its byte length; a malformed, overlong,
 // surrogate, out-of-range or truncated sequence consumes one byte and yields U+FFFD.
+// A well-formed control code point keeps its length but also yields U+FFFD.
 std::size_t decode(std::string_view s, std::size_t i, char32_t& cp) {
     const auto b0 = static_cast<unsigned char>(s[i]);
     if (b0 < 0x80) {
-        cp = b0;
+        cp = is_control(b0) ? char32_t{0xFFFD} : char32_t{b0};
         return 1;
     }
     cp = 0xFFFD;
@@ -44,21 +50,36 @@ std::size_t decode(std::string_view s, std::size_t i, char32_t& cp) {
         if (!cont(b)) return 1;
         v = (v << 6) | (b & 0x3F);
     }
-    cp = v;
+    cp = is_control(v) ? char32_t{0xFFFD} : v;
     return n;
 }
 
 }  // namespace
 
 int glyph_width(char32_t cp) {
-    if ((cp >= 0x0300 && cp <= 0x036F) || cp == 0x200D || cp == 0xFE0F) return 0;
-    if ((cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2E80 && cp <= 0xA4CF) ||
-        (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) ||
-        (cp >= 0xFE30 && cp <= 0xFE4F) || (cp >= 0xFF00 && cp <= 0xFF60) ||
-        (cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x20000 && cp <= 0x3FFFD) ||
-        (cp >= 0x1F300 && cp <= 0x1F64F) || (cp >= 0x1F900 && cp <= 0x1F9FF))
-        return 2;
-    return 1;
+    if (cp >= 0x20 && cp < 0x7F) return 1;  // printable ASCII fast path
+    // Controls, surrogates and out-of-range values are drawn as U+FFFD.
+    if (is_control(cp) || (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) return 1;
+    char buf[4];
+    std::size_t n;
+    if (cp < 0x800) {
+        buf[0] = static_cast<char>(0xC0 | (cp >> 6));
+        buf[1] = static_cast<char>(0x80 | (cp & 0x3F));
+        n = 2;
+    } else if (cp < 0x10000) {
+        buf[0] = static_cast<char>(0xE0 | (cp >> 12));
+        buf[1] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        buf[2] = static_cast<char>(0x80 | (cp & 0x3F));
+        n = 3;
+    } else {
+        buf[0] = static_cast<char>(0xF0 | (cp >> 18));
+        buf[1] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        buf[2] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        buf[3] = static_cast<char>(0x80 | (cp & 0x3F));
+        n = 4;
+    }
+    // Same table FTXUI's Screen::ToString uses to skip the tail of a wide glyph.
+    return ftxui::string_width(std::string_view(buf, n));
 }
 
 char32_t utf8_codepoint(std::string_view glyph) {
@@ -91,11 +112,15 @@ std::size_t utf8_width(std::string_view s) {
 }
 
 std::string utf8_truncate(std::string_view s, std::size_t width) {
-    if (utf8_width(s) <= width) return std::string(s);
-    if (width == 0) return {};
+    const auto glyphs = utf8_glyphs(s);
     std::string out;
+    if (utf8_width(s) <= width) {
+        for (const auto g : glyphs) out += g;  // sanitized copy
+        return out;
+    }
+    if (width == 0) return {};
     std::size_t used = 0;
-    for (const auto g : utf8_glyphs(s)) {
+    for (const auto g : glyphs) {
         const auto w = static_cast<std::size_t>(glyph_width(utf8_codepoint(g)));
         if (used + w > width - 1) break;
         out += g;
