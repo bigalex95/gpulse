@@ -165,6 +165,28 @@ TEST_CASE("paths: no APPDATA gives an empty path, never a relative dir") {
     CHECK(dir.empty());
     CHECK(file.empty());
 }
+#else
+TEST_CASE("paths: no XDG_CONFIG_HOME/HOME gives an empty path, never a relative dir") {
+    struct Saved {
+        const char* name;
+        bool had;
+        std::string value;
+    };
+    Saved saved[] = {{"XDG_CONFIG_HOME", false, {}}, {"HOME", false, {}}};
+    for (auto& s : saved) {
+        if (const char* v = std::getenv(s.name)) {
+            s.had = true;
+            s.value = v;
+        }
+        unsetenv(s.name);
+    }
+    const auto dir = gp::config_dir();
+    const auto file = gp::config_file();
+    for (const auto& s : saved)
+        if (s.had) setenv(s.name, s.value.c_str(), 1);
+    CHECK(dir.empty());
+    CHECK(file.empty());
+}
 #endif
 
 TEST_CASE("save_config_file then load_config_file returns the saved config") {
