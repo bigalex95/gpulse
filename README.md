@@ -191,7 +191,8 @@ described in [docs/themes.md](docs/themes.md).
 | CPU clock | yes | yes | Intel only |
 | CPU temperature | — | yes (hwmon, e.g. k10temp, coretemp) | — |
 | Memory, cache, swap | yes | yes | yes |
-| Disk usage and rates | yes | yes | yes |
+| Disk usage | yes | yes | yes |
+| Disk read/write rates | per disk | per disk | one total for all disks, shown on `/` only |
 | Network rates, interface and IP | yes | yes | yes |
 | Battery | yes | yes | yes |
 | GPU utilisation and memory | all adapters (PDH) | NVIDIA (NVML), AMD (amdgpu) | yes (IOKit) |
@@ -212,7 +213,9 @@ every pull request.
   is installed; without it gpulse runs normally. macOS has no NVML.
 - gpulse does not wake a sleeping laptop dGPU. On Windows, NVML is queried only while
   PDH reports the NVIDIA adapter as active (and 5 s after). On Linux, a GPU whose
-  runtime power state is `suspended` is never queried and stays listed by name only.
+  runtime power state is `suspended` is never queried and stays listed by name only;
+  an idle dGPU that can autosuspend is checked once every 30 s, and NVML is shut down
+  between those checks so it holds no handle on the card.
 - No network access, no telemetry. The only files gpulse writes are its config file
   and, with `--install-shortcut`, the Windows Terminal profile and the Start-menu
   shortcut.
