@@ -106,8 +106,7 @@ std::unordered_map<uint64_t, bool> dxcore_integrated_by_luid() {
     if (create) {
         Microsoft::WRL::ComPtr<IDXCoreAdapterFactory> factory;
         if (SUCCEEDED(create(__uuidof(IDXCoreAdapterFactory), reinterpret_cast<void**>(factory.GetAddressOf())))) {
-            // D3D12 core compute lists every D3D12-capable adapter (graphics included);
-            // D3D11 graphics adds any older one it misses.
+            // Both attribute lists are merged for coverage.
             for (const GUID& attr : {DXCORE_ADAPTER_ATTRIBUTE_D3D12_CORE_COMPUTE, DXCORE_ADAPTER_ATTRIBUTE_D3D11_GRAPHICS}) {
                 Microsoft::WRL::ComPtr<IDXCoreAdapterList> list;
                 if (FAILED(factory->CreateAdapterList(1, &attr, __uuidof(IDXCoreAdapterList),
@@ -156,7 +155,8 @@ std::vector<Adapter> enumerate_adapters() {
         ad.luid = luid;
         ad.vendor = d.VendorId > 0xFFFF ? GpuVendor::Other : vendor_from_pci(static_cast<uint16_t>(d.VendorId));
         ad.dedicated = d.DedicatedVideoMemory;
-        const auto dx = dxcore.find(luid);        ad.integrated = resolve_integrated(dx == dxcore.end() ? std::nullopt : std::optional<bool>(dx->second),
+        const auto dx = dxcore.find(luid);
+        ad.integrated = resolve_integrated(dx == dxcore.end() ? std::nullopt : std::optional<bool>(dx->second),
                                            ad.vendor, ad.dedicated);
         out.push_back(std::move(ad));
     }
