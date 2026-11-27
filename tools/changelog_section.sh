@@ -1,7 +1,7 @@
 #!/bin/sh
 # Prints the body of the "## [<version>]" section of CHANGELOG.md (the lines
 # after the heading up to the next "## [" heading), without leading or
-# trailing blank lines. Exits 1 when the section is absent.
+# trailing blank lines. Exits 1 when the section is absent or its body is empty.
 #
 # Usage: tools/changelog_section.sh <version>
 set -eu
@@ -36,9 +36,19 @@ awk -v ver="$version" '
         while (first <= n && lines[first] ~ /^[ \t]*$/) first++
         last = n
         while (last >= first && lines[last] ~ /^[ \t]*$/) last--
+        if (first > last) exit 3
         for (i = first; i <= last; i++) print lines[i]
     }
-' "$changelog" || {
-    echo "error: no section for version $version in $changelog" >&2
-    exit 1
-}
+' "$changelog" || status=$?
+
+case "${status:-0}" in
+    0) ;;
+    3)
+        echo "error: section for version $version in $changelog is empty" >&2
+        exit 1
+        ;;
+    *)
+        echo "error: no section for version $version in $changelog" >&2
+        exit 1
+        ;;
+esac

@@ -2,13 +2,15 @@ name: ci
 
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -27,7 +29,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .deps
-          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json') }}
 
       - name: Configure
         run: cmake --preset win "-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/.deps" "-DAPP_NAME=$env:APP_NAME"
@@ -42,6 +44,72 @@ jobs:
         run: |
           $exe = "build/win/Release/$env:APP_NAME.exe"
           if (-not (Test-Path $exe)) { Write-Error "missing $exe"; exit 1 }
+
+      - name: Package
+        run: ./tools/package.ps1 -Exe "build/win/Release/$env:APP_NAME.exe" -Out dist -AppName $env:APP_NAME
+
+      - name: Installer (install, upgrade, bad checksum, uninstall)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $line = Select-String -Path CMakeLists.txt -Pattern '^project\(.*\bVERSION\s+(\d+\.\d+\.\d+)' | Select-Object -First 1
+          $expected = "$env:APP_NAME $($line.Matches[0].Groups[1].Value)"
+          $zip = "$env:APP_NAME-windows-x64.zip"
+          $hash = (Get-FileHash -LiteralPath "dist/$zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip" | Set-Content -LiteralPath dist/SHA256SUMS.txt -Encoding ascii
+          $dir = Join-Path $env:RUNNER_TEMP "$env:APP_NAME-install"
+          $exe = Join-Path $dir "$env:APP_NAME.exe"
+          function Test-InUserPath {
+            @([Environment]::GetEnvironmentVariable('Path', 'User').Split(';') | Where-Object { $_.TrimEnd('\') -ieq $dir }).Count
+          }
+          function Assert-Version {
+            $v = & $exe --version
+            if ($v -ne $expected) { throw "expected '$expected', got '$v'" }
+            Write-Host "ok: $v"
+          }
+
+          # Fresh install with PowerShell 7 (real PATH + shortcut: the runner is disposable).
+          pwsh -NoProfile -File ./install.ps1 -Source dist -InstallDir $dir
+          if ($LASTEXITCODE -ne 0) { throw "install failed ($LASTEXITCODE)" }
+          Assert-Version
+          if ((Test-InUserPath) -ne 1) { throw "install dir not in the user PATH" }
+
+          # Upgrade with Windows PowerShell 5.1; the PATH entry must not be duplicated.
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./install.ps1 -Source dist -InstallDir "$dir\"
+          if ($LASTEXITCODE -ne 0) { throw "upgrade failed ($LASTEXITCODE)" }
+          Assert-Version
+          if ((Test-InUserPath) -ne 1) { throw "user PATH entry duplicated" }
+
+          # Corrupted checksum: non-zero exit, previous install still runnable.
+          Copy-Item -LiteralPath dist/SHA256SUMS.txt -Destination good-sums.txt
+          "$('0' * 64)  $zip" | Set-Content -LiteralPath dist/SHA256SUMS.txt -Encoding ascii
+          pwsh -NoProfile -File ./install.ps1 -Source dist -InstallDir $dir
+          if ($LASTEXITCODE -eq 0) { throw "install with a bad checksum succeeded" }
+          Assert-Version
+          Copy-Item -LiteralPath good-sums.txt -Destination dist/SHA256SUMS.txt
+
+          # Refused while running from the install dir.
+          $p = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
+          try {
+            Start-Sleep -Seconds 2
+            if (-not $p.HasExited) {
+              pwsh -NoProfile -File ./install.ps1 -Source dist -InstallDir $dir
+              if ($LASTEXITCODE -eq 0) { throw "install while running succeeded" }
+              Assert-Version
+            } else {
+              Write-Host "gpulse exited without a console; skipping the running-process check"
+            }
+          } finally {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            $p.WaitForExit(10000) | Out-Null
+          }
+
+          # Uninstall: binary and PATH entry gone.
+          pwsh -NoProfile -File ./install.ps1 -Uninstall -InstallDir $dir
+          if ($LASTEXITCODE -ne 0) { throw "uninstall failed ($LASTEXITCODE)" }
+          if (Test-Path -LiteralPath $exe) { throw "$exe still present" }
+          if ((Test-InUserPath) -ne 0) { throw "user PATH entry not removed" }
+          Write-Host "installer checks passed"
+          exit 0
 
   linux:
     runs-on: ubuntu-22.04
@@ -60,7 +128,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .deps
-          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json') }}
 
       - name: Configure
         run: cmake --preset unix "-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/.deps" "-DAPP_NAME=${APP_NAME}"
@@ -73,11 +141,20 @@ jobs:
 
       - name: Check libstdc++ is linked statically
         run: |
-          ldd "build/unix/${APP_NAME}"
-          if ldd "build/unix/${APP_NAME}" | grep -q 'libstdc++'; then
+          ldd "build/unix/${APP_NAME}" > ldd.txt
+          cat ldd.txt
+          if grep -q 'libstdc++' ldd.txt; then
             echo "::error::build/unix/${APP_NAME} links libstdc++ dynamically"
             exit 1
           fi
+
+      - name: Package
+        run: sh tools/package.sh "${APP_NAME}-linux-x64" "build/unix/${APP_NAME}" dist
+
+      - name: Installer (install, upgrade, bad checksum, uninstall)
+        env:
+          ASSET: ${{ env.APP_NAME }}-linux-x64.tar.gz
+        run: sh tools/ci_installer_check.sh
 
   macos:
     runs-on: macos-14
@@ -88,13 +165,15 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Ninja
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
         run: brew install ninja
 
       - name: Cache dependencies
         uses: actions/cache@v4
         with:
           path: .deps
-          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json') }}
 
       - name: Configure
         run: cmake --preset macos "-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/.deps" "-DAPP_NAME=${APP_NAME}"
@@ -115,6 +194,14 @@ jobs:
               *) echo "::error::build/macos/${APP_NAME} lacks ${arch}"; exit 1 ;;
             esac
           done
+
+      - name: Package
+        run: sh tools/package.sh "${APP_NAME}-macos-universal" "build/macos/${APP_NAME}" dist
+
+      - name: Installer (install, upgrade, bad checksum, uninstall)
+        env:
+          ASSET: ${{ env.APP_NAME }}-macos-universal.tar.gz
+        run: sh tools/ci_installer_check.sh
 
   scripts:
     runs-on: ubuntu-22.04

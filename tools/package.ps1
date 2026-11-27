@@ -24,14 +24,14 @@ if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) {
 }
 
 $root = Split-Path -Parent $PSScriptRoot
-if (-not (Test-Path -LiteralPath $Out)) {
-    New-Item -ItemType Directory -Path $Out -Force | Out-Null
-}
-$outDir = (Resolve-Path -LiteralPath $Out).Path
+# Literal paths throughout: resolve against the PowerShell location (not the
+# process directory) without wildcard expansion, then create via .NET.
+$outDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+[void][System.IO.Directory]::CreateDirectory($outDir)
 $zip = Join-Path $outDir "$AppName-windows-x64.zip"
 
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("$AppName-pkg-" + [System.Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $stage | Out-Null
+[void][System.IO.Directory]::CreateDirectory($stage)
 try {
     # Copy first: the executable may be in use, which Compress-Archive cannot read.
     Copy-Item -LiteralPath $Exe -Destination (Join-Path $stage "$AppName.exe")
@@ -45,8 +45,10 @@ try {
     }
 
     if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
-    $items = Get-ChildItem -LiteralPath $stage | ForEach-Object { $_.FullName }
-    Compress-Archive -LiteralPath $items -DestinationPath $zip -CompressionLevel Optimal
+    # ZipFile instead of Compress-Archive: its -DestinationPath expands wildcards.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::CreateFromDirectory(
+        $stage, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
 }

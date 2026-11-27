@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   APP_NAME: gpulse
 
@@ -56,7 +60,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .deps
-          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json') }}
 
       - name: Configure
         run: cmake --preset win "-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/.deps" "-DAPP_NAME=$env:APP_NAME"
@@ -94,7 +98,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .deps
-          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json') }}
 
       - name: Configure
         run: cmake --preset unix "-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/.deps" "-DAPP_NAME=${APP_NAME}"
@@ -107,8 +111,9 @@ jobs:
 
       - name: Check libstdc++ is linked statically
         run: |
-          ldd "build/unix/${APP_NAME}"
-          if ldd "build/unix/${APP_NAME}" | grep -q 'libstdc++'; then
+          ldd "build/unix/${APP_NAME}" > ldd.txt
+          cat ldd.txt
+          if grep -q 'libstdc++' ldd.txt; then
             echo "::error::build/unix/${APP_NAME} links libstdc++ dynamically"
             exit 1
           fi
@@ -138,7 +143,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .deps
-          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json') }}
 
       - name: Configure
         run: cmake --preset macos "-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/.deps" "-DAPP_NAME=${APP_NAME}"
@@ -198,4 +203,7 @@ jobs:
           VERSION: ${{ needs.guard.outputs.version }}
         run: |
           notes="$(sh tools/changelog_section.sh "${VERSION}")"
-          gh release create "${TAG}" dist/* --title "${APP_NAME} ${VERSION}" --notes "${notes}"
+          # Draft first so the release only becomes visible with every asset attached.
+          gh release create "${TAG}" dist/* --draft --verify-tag \
+            --title "${APP_NAME} ${VERSION}" --notes "${notes}"
+          gh release edit "${TAG}" --draft=false
