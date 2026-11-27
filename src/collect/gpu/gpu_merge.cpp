@@ -91,4 +91,12 @@ void aggregate_engines(const std::vector<std::pair<EngineInstance, double>>& in,
     for (const auto& [luid, sums] : per_adapter) adapters.push_back({luid, clamp_pct(sums.busiest().second)});
 }
 
+bool nvml_gate(bool active, double now_s, std::optional<double>& last_active_s, double hold_s) {
+    if (active) {
+        last_active_s = now_s;
+        return true;
+    }
+    return last_active_s && now_s - *last_active_s < hold_s;
+}
+
 }  // namespace gp

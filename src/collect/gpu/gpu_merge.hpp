@@ -41,4 +41,11 @@ struct ProcUse {
 void aggregate_engines(const std::vector<std::pair<EngineInstance, double>>& in,
                        std::vector<AdapterUse>& adapters, std::vector<ProcUse>& procs);
 
+// NVML gate for one NVIDIA adapter. NVML device queries can keep an Optimus dGPU
+// out of D3cold, while the WDDM/PDH counters do not wake it. So NVML is queried
+// only while the adapter is `active` (PDH shows dedicated memory in use, engine
+// utilisation, or a process using it) and for `hold_s` seconds after the last
+// activity. Updates `last_active_s` and returns true when NVML may be queried now.
+bool nvml_gate(bool active, double now_s, std::optional<double>& last_active_s, double hold_s = 5.0);
+
 }  // namespace gp

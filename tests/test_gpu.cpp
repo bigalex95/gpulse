@@ -101,13 +101,47 @@ TEST_CASE("gpu: aggregate_engines across pids, adapters and clamping") {
     }
 }
 
+TEST_CASE("gpu: nvml_gate queries while active and for 5 s after") {
+    std::optional<double> last;
+    CHECK(!gp::nvml_gate(false, 0.0, last));  // never active: no NVML, no init
+    CHECK(!last.has_value());
+    CHECK(gp::nvml_gate(true, 10.0, last));
+    CHECK(*last == 10.0);
+    CHECK(gp::nvml_gate(false, 11.0, last));   // hysteresis
+    CHECK(gp::nvml_gate(false, 14.9, last));
+    CHECK(!gp::nvml_gate(false, 15.0, last));  // 5 s idle: stop
+    CHECK(!gp::nvml_gate(false, 60.0, last));
+    CHECK(gp::nvml_gate(true, 61.0, last));    // activity again
+    CHECK(gp::nvml_gate(false, 62.0, last, 2.0));
+    CHECK(!gp::nvml_gate(false, 63.0, last, 2.0));
+}
+
 TEST_CASE("gpu: process name lookup never returns blank") {
-    CHECK(!gp::process_name(4).empty());  // System: protected or nameless
-    // Invalid pid (not a multiple of 4): the "process exited" path.
-    CHECK(gp::process_name(3) == "pid 3");
+    CHECK(!gp::process_name(4).empty());  // System: protected, but never blank
 }
 
 #ifdef _WIN32
+
+#include <windows.h>
+
+TEST_CASE("gpu: protected process name comes from the process snapshot") {
+    // System (pid 4) cannot be opened by a normal user; the Toolhelp fallback names it.
+    CHECK(gp::process_name(4) != "pid 4");
+}
+
+TEST_CASE("gpu: exited process shows pid <n>") {
+    wchar_t cmd[] = L"cmd.exe /c exit";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    REQUIRE(CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si,
+                           &pi));
+    WaitForSingleObject(pi.hProcess, 5000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);  // last handle: the process object (and pid) is released
+    const uint32_t pid = pi.dwProcessId;
+    CHECK(gp::process_name(pid) == "pid " + std::to_string(pid));
+}
 
 namespace {
 
@@ -204,13 +238,12 @@ TEST_CASE("windows gpu collector smoke") {
     c->sample(s, true);
     check_snapshot(s);
 
-    if (auto nv = gp::Nvml::load()) {
-        // NVML present: the NVIDIA adapter carries NVML-only metrics.
-        bool nvidia_temp = false;
-        for (const auto& g : s.gpus)
-            if (g.vendor == gp::GpuVendor::Nvidia && g.temp_c) nvidia_temp = true;
-        CHECK(nvidia_temp);
-    }
+    // NVML metrics appear only on NVIDIA adapters (and only while the gate is open).
+    for (const auto& g : s.gpus)
+        if (g.vendor != gp::GpuVendor::Nvidia) {
+            CHECK(!g.temp_c.has_value());
+            CHECK(!g.power_w.has_value());
+        }
 
     // Non-proc ticks keep the caller's gpu_procs untouched.
     s.gpu_procs = {{12345, "sentinel", 0, "3D", 0.5, std::nullopt}};

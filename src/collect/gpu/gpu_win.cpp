@@ -2,13 +2,16 @@
 
 #include <windows.h>
 #include <dxgi.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
+#include <chrono>
 #include <iterator>
 #include <map>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -20,7 +23,11 @@
 
 namespace gp {
 
-std::string process_name(uint32_t pid) {
+namespace {
+
+// File name via OpenProcess + QueryFullProcessImageNameW; empty on failure
+// (exited, or protected like dwm.exe / System).
+std::string open_process_name(uint32_t pid) {
     std::string out;
     if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
         wchar_t buf[1024];
@@ -32,8 +39,34 @@ std::string process_name(uint32_t pid) {
         }
         CloseHandle(h);
     }
-    if (out.empty()) out = "pid " + std::to_string(pid);
     return out;
+}
+
+// pid -> exe name of every running process (one Toolhelp snapshot; names even
+// protected processes without opening them). Empty map on failure.
+std::unordered_map<uint32_t, std::string> snapshot_names() {
+    std::unordered_map<uint32_t, std::string> out;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return out;
+    PROCESSENTRY32W e{};
+    e.dwSize = sizeof(e);
+    for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e))
+        if (e.szExeFile[0]) out.emplace(e.th32ProcessID, wide_to_utf8(e.szExeFile));
+    CloseHandle(snap);
+    return out;
+}
+
+std::string pid_label(uint32_t pid) { return "pid " + std::to_string(pid); }
+
+}  // namespace
+
+std::string process_name(uint32_t pid) {
+    std::string out = open_process_name(pid);
+    if (out.empty()) {
+        auto names = snapshot_names();
+        if (auto it = names.find(pid); it != names.end()) out = std::move(it->second);
+    }
+    return out.empty() ? pid_label(pid) : out;
 }
 
 namespace {
@@ -116,7 +149,7 @@ std::vector<int> match_nvml(const std::vector<Adapter>& adapters, const std::vec
 
 class WinGpuCollector final : public GpuCollector {
 public:
-    WinGpuCollector() : adapters_(enumerate_adapters()), nvml_(Nvml::load()) {
+    WinGpuCollector() : adapters_(enumerate_adapters()), last_active_(adapters_.size()) {
         mem_q_.add(L"\\GPU Adapter Memory(*)\\Dedicated Usage", "ded");
         mem_q_.add(L"\\GPU Adapter Memory(*)\\Shared Usage", "shr");
         proc_q_.add(L"\\GPU Engine(*)\\Utilization Percentage", "eng");
@@ -137,8 +170,29 @@ public:
             sum_by_luid(mem_q_.array("ded"), ded);
             sum_by_luid(mem_q_.array("shr"), shr);
         }
+        // NVML gate (see nvml_gate): an NVIDIA adapter is active when PDH shows
+        // dedicated memory in use, or the last engine enumeration showed utilisation
+        // or a process with util/dedicated memory on its LUID (an idle context does
+        // not count: dwm/System hold one on every adapter). NVML is queried while
+        // active and 5 s after; otherwise PDH/DXGI values only, NVML metrics hidden.
+        // nvmlInit itself is deferred until an NVIDIA adapter is first active.
+        const double now = std::chrono::duration<double>(Clock::now() - t0_).count();
+        std::vector<bool> gate(adapters_.size(), false);
+        bool any_gate = false;
+        for (std::size_t i = 0; i < adapters_.size(); ++i) {
+            const Adapter& a = adapters_[i];
+            if (a.vendor != GpuVendor::Nvidia) continue;
+            const auto d = ded.find(a.luid);
+            const bool active = (d != ded.end() && d->second > 0) || engine_active_.count(a.luid) > 0;
+            gate[i] = nvml_gate(active, now, last_active_[i]);
+            any_gate = any_gate || gate[i];
+        }
+        if (any_gate && !nvml_tried_) {
+            nvml_tried_ = true;
+            nvml_ = Nvml::load();
+        }
         std::vector<Nvml::Device> devs;
-        if (nvml_) devs = nvml_->devices();
+        if (any_gate && nvml_) devs = nvml_->devices();
         const std::vector<int> nv = match_nvml(adapters_, devs);
 
         snap.gpus.reserve(adapters_.size());
@@ -158,7 +212,7 @@ public:
                 if (auto it = ded.find(a.luid); it != ded.end()) g.vram_used = it->second;
                 if (a.dedicated > 0) g.vram_total = a.dedicated;
             }
-            if (nv[i] >= 0) {
+            if (gate[i] && nv[i] >= 0) {
                 const Nvml::Device& d = devs[static_cast<std::size_t>(nv[i])];
                 if (d.util_valid) g.util = d.util;
                 if (d.mem_valid) {
@@ -196,6 +250,7 @@ private:
     void collect_engines(std::vector<GpuProc>& out) {
         util_valid_ = false;
         adapter_util_.clear();
+        engine_active_.clear();
         if (!proc_q_.collect()) return;
 
         const PdhArray eng = proc_q_.array("eng");
@@ -209,14 +264,23 @@ private:
         std::vector<ProcUse> procs;
         aggregate_engines(parsed, adapters, procs);
         util_valid_ = true;
-        for (const auto& a : adapters) adapter_util_[a.luid] = a.util;
+        for (const auto& a : adapters) {
+            adapter_util_[a.luid] = a.util;
+            if (a.util > 0) engine_active_.insert(a.luid);
+        }
 
         std::map<std::pair<uint32_t, uint64_t>, uint64_t> vram;
         for (const auto& [inst, v] : proc_q_.array("pmem"))
-            if (auto k = parse_luid_instance(wide_to_utf8(inst)); k && v >= 0)
+            if (auto k = parse_luid_instance(wide_to_utf8(inst)); k && v >= 0) {
                 vram[*k] += static_cast<uint64_t>(v);
+                // A process counts as activity only with dedicated memory (or util,
+                // covered above): dwm.exe, System and most UI apps keep an idle
+                // context on every adapter, so mere presence would never close the gate.
+                if (v > 0) engine_active_.insert(k->second);
+            }
 
         std::unordered_map<uint32_t, std::string> names;
+        std::optional<std::unordered_map<uint32_t, std::string>> snap_names;  // at most once
         for (auto& p : procs) {
             const int gi = adapter_index(p.luid);
             if (gi < 0) continue;  // software/unknown adapter
@@ -225,8 +289,14 @@ private:
             if (p.util < kProcMinUtil && mem.value_or(0) < kProcMinVram) continue;
             auto nit = names.find(p.pid);
             if (nit == names.end()) {
-                auto cached = names_.find(p.pid);
-                std::string n = cached != names_.end() ? std::move(cached->second) : process_name(p.pid);
+                std::string n;
+                if (auto cached = names_.find(p.pid); cached != names_.end()) n = std::move(cached->second);
+                if (n.empty()) n = open_process_name(p.pid);
+                if (n.empty()) {
+                    if (!snap_names) snap_names = snapshot_names();
+                    if (auto it = snap_names->find(p.pid); it != snap_names->end()) n = it->second;
+                }
+                if (n.empty()) n = pid_label(p.pid);
                 nit = names.emplace(p.pid, std::move(n)).first;
             }
             out.push_back({p.pid, nit->second, gi, std::move(p.engine), p.util, mem});
@@ -234,8 +304,14 @@ private:
         names_ = std::move(names);  // pids gone from this enumeration are dropped
     }
 
+    using Clock = std::chrono::steady_clock;
+
     std::vector<Adapter> adapters_;
-    std::unique_ptr<Nvml> nvml_;
+    std::vector<std::optional<double>> last_active_;  // per adapter, NVML gate state
+    std::unordered_set<uint64_t> engine_active_;      // luids active in the last enumeration
+    Clock::time_point t0_ = Clock::now();
+    std::unique_ptr<Nvml> nvml_;  // loaded on first activity
+    bool nvml_tried_ = false;
     PdhQuery mem_q_;   // adapter memory, every tick
     PdhQuery proc_q_;  // engines + process memory, only on include_procs ticks
     bool util_valid_ = false;

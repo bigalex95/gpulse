@@ -97,7 +97,7 @@ struct Nvml::Api {
     nvmlReturn_t (*power_limit)(nvmlDevice_t, unsigned int*) = nullptr;  // optional
     nvmlReturn_t (*clock)(nvmlDevice_t, int, unsigned int*) = nullptr;
     nvmlReturn_t (*pstate)(nvmlDevice_t, int*) = nullptr;
-    nvmlReturn_t (*pci)(nvmlDevice_t, nvmlPciInfo_t*) = nullptr;
+    nvmlReturn_t (*pci)(nvmlDevice_t, nvmlPciInfo_t*) = nullptr;  // optional
 };
 
 std::unique_ptr<Nvml> Nvml::load() {
@@ -118,8 +118,8 @@ std::unique_ptr<Nvml> Nvml::load() {
                     get(api->temperature, "nvmlDeviceGetTemperature") &&
                     get(api->power, "nvmlDeviceGetPowerUsage") &&
                     get(api->clock, "nvmlDeviceGetClockInfo") &&
-                    get(api->pstate, "nvmlDeviceGetPerformanceState") &&
-                    get(api->pci, "nvmlDeviceGetPciInfo_v3");
+                    get(api->pstate, "nvmlDeviceGetPerformanceState");
+    get(api->pci, "nvmlDeviceGetPciInfo_v3");  // optional: pci_bus_id stays empty
     get(api->power_limit, "nvmlDeviceGetEnforcedPowerLimit");
     get(api->memory_v2, "nvmlDeviceGetMemoryInfo_v2");
     if (!ok || api->init() != kNvmlSuccess) {
@@ -149,7 +149,7 @@ std::vector<Nvml::Device> Nvml::devices() {
         char name[kNameBufferSize] = {};
         if (api_->name(h, name, kNameBufferSize) == kNvmlSuccess) d.name = name;
         nvmlPciInfo_t pci{};
-        if (api_->pci(h, &pci) == kNvmlSuccess) d.pci_bus_id.assign(pci.busId, strnlen(pci.busId, sizeof(pci.busId)));
+        if (api_->pci && api_->pci(h, &pci) == kNvmlSuccess) d.pci_bus_id.assign(pci.busId, strnlen(pci.busId, sizeof(pci.busId)));
         nvmlUtilization_t u{};
         if (api_->util(h, &u) == kNvmlSuccess) {
             d.util = u.gpu > 100 ? 1.0 : u.gpu / 100.0;
