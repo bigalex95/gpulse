@@ -111,6 +111,15 @@ TEST_CASE("linux system collector: coretemp package label and cpufreq average") 
     REQUIRE(s.battery.has_value());
     CHECK(s.battery->percent == 77);
     CHECK(s.battery->charging);
+
+    f.write("sys/class/power_supply/BAT0/status", "Full\n");
+    c->sample(s);
+    REQUIRE(s.battery.has_value());
+    CHECK(s.battery->charging);  // plugged in at 100%
+    f.write("sys/class/power_supply/BAT0/status", "Discharging\n");
+    c->sample(s);
+    REQUIRE(s.battery.has_value());
+    CHECK(!s.battery->charging);
 }
 
 TEST_CASE("linux system collector: empty sys_root hides temp, freq and battery") {

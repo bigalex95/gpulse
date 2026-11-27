@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -268,12 +269,21 @@ private:
         mounts_time_ = now;
         mounts_.clear();
         if (!read_file(proc_ / "mounts", buf_)) return;
-        for (const auto& m : procfs::real_mounts(procfs::parse_mounts(buf_))) {
+        auto parsed = procfs::parse_mounts(buf_);
+        // Read-only mounts (WSL's kernel-headers disk, recovery partitions, ro bind mounts)
+        // are noise; a read-only root (immutable distros) is still the system disk. Filtered
+        // before real_mounts' per-device dedupe so a device whose shortest mount is ro still
+        // shows up via its rw mount. Only block devices are stat'ed (no network fs stalls).
+        parsed.erase(std::remove_if(parsed.begin(), parsed.end(),
+                                    [](const procfs::MountEntry& m) {
+                                        if (m.mount == "/" || !starts_with(m.device, "/dev/")) return false;
+                                        struct statvfs st {};
+                                        return statvfs(m.mount.c_str(), &st) == 0 && (st.f_flag & ST_RDONLY);
+                                    }),
+                     parsed.end());
+        for (const auto& m : procfs::real_mounts(parsed)) {
             struct statvfs st {};
             if (statvfs(m.mount.c_str(), &st) != 0 || st.f_blocks == 0) continue;
-            // Read-only images (WSL's kernel-headers disk, recovery partitions) are noise;
-            // a read-only root (immutable distros) is still the system disk.
-            if ((st.f_flag & ST_RDONLY) && m.mount != "/") continue;
             const uint64_t frsize = st.f_frsize ? st.f_frsize : st.f_bsize;
             MountDisk d;
             d.key = disk_key(m.device);
@@ -364,7 +374,12 @@ private:
         if (battery_dir_.empty()) return;
         const auto cap = read_ll(battery_dir_ / "capacity", buf_);
         if (!cap || *cap < 0 || *cap > 100) return;
-        const bool charging = read_file(battery_dir_ / "status", buf_) && trim(buf_) == "Charging";
+        // "Full" = plugged in at 100%: counts as charging (on AC).
+        bool charging = false;
+        if (read_file(battery_dir_ / "status", buf_)) {
+            const std::string_view st = trim(buf_);
+            charging = st == "Charging" || st == "Full";
+        }
         battery = BatterySample{static_cast<int>(*cap), charging};
     }
 

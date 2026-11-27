@@ -386,3 +386,40 @@ TEST_CASE("panels: cpu temperature in the cpu title, hidden when absent") {
     REQUIRE(y >= 0);
     CHECK(p.row_text(y).find("°") == std::string::npos);
 }
+
+namespace {
+gp::DiskSample disk(const char* name, double used_gib, double total_gib) {
+    gp::DiskSample d;
+    d.name = name;
+    d.used = static_cast<uint64_t>(used_gib * 1024 * 1024 * 1024);
+    d.total = static_cast<uint64_t>(total_gib * 1024 * 1024 * 1024);
+    return d;
+}
+}  // namespace
+
+TEST_CASE("panels: disk labels use the last mount path component") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 5);
+    snap.disks = {disk("/", 10, 100), disk("/home", 20, 200), disk("/mnt/backup", 30, 300)};
+    gp::Painter p = render(120, 32, snap, hist);
+    for (const char* label : {"home ", "backup "}) CHECK_MESSAGE(row_of(p, label) >= 0, label);
+    const int root = row_of(p, "10/100G");
+    REQUIRE(root >= 0);
+    CHECK(p.row_text(root).find(" /  ") != std::string::npos);
+    CHECK(row_of(p, "/mn") < 0);
+
+    snap.disks = {disk("/", 10, 100), disk("/media/a-very-long-volume-name", 40, 400)};
+    p = render(120, 32, snap, hist);
+    CHECK(row_of(p, "a-very-… ") >= 0);  // capped at 8 glyphs (utf8_truncate ellipsis)
+    CHECK(row_of(p, "a-very-l") < 0);
+}
+
+TEST_CASE("panels: windows drive labels keep the 4-cell column") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 5);
+    snap.disks = {disk("C:", 10, 100), disk("D:", 20, 200)};
+    const gp::Painter p = render(120, 32, snap, hist);
+    for (const char* label : {"C:  ■", "D:  ■"}) CHECK_MESSAGE(row_of(p, label) >= 0, label);
+}

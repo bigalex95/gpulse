@@ -18,6 +18,20 @@ double recent_max(const std::vector<double>& d, int n) {
     return m;
 }
 
+constexpr int kDiskLabelMax = 8;  // glyphs; longer labels are truncated
+
+// Short disk label: "/" for root, a Windows drive ("C:") unchanged, otherwise the last
+// path component ("/mnt/backup" -> "backup", "/System/Volumes/Data" -> "Data").
+std::string disk_label(const std::string& name) {
+    if (name == "/" || name.empty()) return name;
+    if (name.size() == 2 && name[1] == ':') return name;
+    std::string_view s = name;
+    while (s.size() > 1 && s.back() == '/') s.remove_suffix(1);
+    const auto slash = s.rfind('/');
+    if (slash != std::string_view::npos && slash + 1 < s.size()) s.remove_prefix(slash + 1);
+    return utf8_truncate(std::string(s), kDiskLabelMax);
+}
+
 }  // namespace
 
 void draw_io(DrawCtx& c, Rect r) {
@@ -28,6 +42,12 @@ void draw_io(DrawCtx& c, Rect r) {
     draw_box(c.p, r, t.border.io, t, "io", 4, right);
     const int x = r.x + 2, y = r.y + 1, w = r.w - 4, h = r.h - 2;
     if (w < 14 || h < 1) return;
+
+    // Label column fits the longest shown label (capped), never narrower than the
+    // original 4 cells (3-glyph label + gap), so "C:" layouts are unchanged.
+    int label_w = 4;
+    for (const DiskSample& d : c.snap.disks)
+        if (d.total != 0) label_w = std::max(label_w, pu::width(disk_label(d.name)) + 1);
 
     int yy = y;
     const int end = y + h;
@@ -40,7 +60,7 @@ void draw_io(DrawCtx& c, Rect r) {
                                 "/" +
                                 std::to_string(pu::js_round(pu::gib(static_cast<double>(d.total)))) +
                                 "G";
-        draw_gauge(c.p, x, yy++, w, utf8_truncate(d.name, 3), v, t.disk, val, t, 4);
+        draw_gauge(c.p, x, yy++, w, disk_label(d.name), v, t.disk, val, t, label_w);
         if (h >= 8 && yy < end && (d.read_bps || d.write_bps)) {
             if (d.read_bps) {
                 c.p.put(x + 4, yy, "▼", t.net.at(0));
