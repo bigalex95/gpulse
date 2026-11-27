@@ -16,7 +16,8 @@ const RingBuffer<double>& at_or_empty(const std::vector<RingBuffer<double>>& v, 
 }  // namespace
 
 void History::push(const Snapshot& snap) {
-    cpu_.push(snap.cpu.total);
+    // No cores = no CPU data (first frame, or no collector): total is not a real 0.
+    if (!snap.cpu.cores.empty()) cpu_.push(snap.cpu.total);
 
     if (cores_.size() < snap.cpu.cores.size()) cores_.resize(snap.cpu.cores.size());
     for (std::size_t i = 0; i < snap.cpu.cores.size(); ++i) cores_[i].push(snap.cpu.cores[i]);

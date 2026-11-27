@@ -24,6 +24,15 @@ TEST_CASE("History grows per-core buffers on demand") {
     CHECK(h.cpu().back_or(-1.0) == doctest::Approx(0.5));
 }
 
+TEST_CASE("History pushes no CPU sample for a snapshot without cores") {
+    gp::History h;
+    h.push(gp::Snapshot{});  // no CPU data (first frame, or no collector)
+    CHECK(h.cpu().size() == 0);
+    CHECK(h.core_count() == 0);
+    h.push(make_snapshot(4));
+    CHECK(h.cpu().size() == 1);
+}
+
 TEST_CASE("History pushes nothing for missing GPU util") {
     gp::History h;
     gp::Snapshot s = make_snapshot(4);

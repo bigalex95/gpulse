@@ -268,6 +268,32 @@ TEST_CASE("panels: block graph style and missing data do not crash") {
         for (int r : {1, 5, 12, 45}) CHECK_NOTHROW(render(c, r, empty, none));
 }
 
+TEST_CASE("panels: no-data frame before the first sample shows no fake values") {
+    const gp::Snapshot empty;  // what the UI draws until the real collectors deliver
+    const gp::History none;
+    for (const auto& sz : {std::pair{170, 45}, std::pair{80, 44}}) {
+        CAPTURE(sz.first);
+        gp::UiState ui;
+        ui.have_sample = false;
+        const gp::Painter p = render(sz.first, sz.second, empty, none, {}, &ui);
+        const std::string text = p.text();
+        CHECK(text.find("TOTAL") == std::string::npos);  // no "TOTAL 0%" meter
+        CHECK(text.find("0%") == std::string::npos);
+        CHECK(text.find("no GPU") == std::string::npos);
+        CHECK(text.find("up 00:00") == std::string::npos);
+        CHECK(row_of(p, "cpu") >= 0);  // boxes and titles stay
+        CHECK(row_of(p, "gpu") >= 0);
+    }
+}
+
+TEST_CASE("panels: no GPU is said only once a sample arrived") {
+    const gp::Snapshot empty;
+    const gp::History none;
+    gp::UiState ui;
+    ui.have_sample = true;
+    CHECK(render(170, 45, empty, none, {}, &ui).text().find("no GPU") != std::string::npos);
+}
+
 TEST_CASE("panels: config gpu index picks the primary") {
     gp::DemoCollector demo(1);
     gp::History hist;

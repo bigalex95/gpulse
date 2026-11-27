@@ -40,12 +40,13 @@ void draw_header(DrawCtx& c) {
         std::string txt;
         Rgb col;
     };
-    std::vector<Seg> right{{"up " + fmt_uptime(c.snap.uptime_s), t.dim}};
+    std::vector<Seg> right;
+    if (c.snap.uptime_s > 0) right.push_back({"up " + fmt_uptime(c.snap.uptime_s), t.dim});  // 0 = unknown
     if (c.snap.battery) {
-        right.push_back({"  BAT ", t.dim});
+        right.push_back({right.empty() ? "BAT " : "  BAT ", t.dim});
         right.push_back({std::to_string(c.snap.battery->percent) + "%", t.fg});
     }
-    right.push_back({"  ⟳ ", t.dim});
+    right.push_back({right.empty() ? "⟳ " : "  ⟳ ", t.dim});
     right.push_back({std::to_string(c.cfg.interval_ms) + "ms", t.fg});
     int total = 0;
     for (const Seg& s : right) total += pu::width(s.txt);

@@ -131,6 +131,7 @@ int run_app(Config cfg, std::filesystem::path cfg_path, Sampler::Source source,
         if (!next || next == snap) return;
         snap = std::move(next);
         hist.push(*snap);
+        ui.have_sample = true;
         ++ui.tick;
         ui.gpu_count = static_cast<int>(snap->gpus.size());
         if (std::string err = sampler.last_error(); !err.empty() && err != shown_error) {

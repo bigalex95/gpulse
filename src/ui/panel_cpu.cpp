@@ -33,7 +33,8 @@ void draw_cpu(DrawCtx& c, Rect r) {
     draw_box(c.p, r, t.border.cpu, t, "cpu", 1, right, bottom);
 
     const int x = r.x + 2, y = r.y + 1, w = r.w - 4, h = r.h - 2;
-    if (w < 12 || h < 1) return;
+    // No cores = no CPU data yet (or no collector): box only, never a fake TOTAL 0%.
+    if (w < 12 || h < 1 || ncore == 0) return;
     const double tot = cpu.total;
     draw_gauge(c.p, x, y, w, "TOTAL", tot, t.cpu, fmt_pct(tot), t, 6);
     const int avail = h - 1;

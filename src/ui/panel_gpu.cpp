@@ -119,7 +119,8 @@ void draw_gpu(DrawCtx& c, Rect r) {
     const auto order = gpu_order(c.cfg, c.snap);
     if (order.empty()) {
         draw_box(c.p, r, t.border.gpu, t, "gpu", 2);
-        if (r.w - 4 >= 14 && r.h - 2 >= 1) c.p.put(r.x + 2, r.y + 1, "no GPU", t.dim);
+        // Before the first sample "no GPU" would be a guess: box only.
+        if (c.ui.have_sample && r.w - 4 >= 14 && r.h - 2 >= 1) c.p.put(r.x + 2, r.y + 1, "no GPU", t.dim);
         return;
     }
     const std::size_t gi = order[0];
