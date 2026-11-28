@@ -1,7 +1,8 @@
 # Configuration
 
-gpulse reads one plain-text config file. On first run it writes the defaults, each key
-with a one-line comment, so there is always a file to edit.
+gpulse reads one plain-text config file. On first run it creates the file, each key
+with a one-line comment, so there is always a file to edit (see
+[First run and `gpulse config`](#first-run-and-gpulse-config)).
 
 ## Location
 
@@ -13,6 +14,40 @@ with a one-line comment, so there is always a file to edit.
 
 `--config PATH` uses a different file. User themes are always read from the `themes`
 folder in the default config directory (see [themes.md](themes.md)).
+`gpulse --print-config-path` prints the path in use (with `--config PATH`, that path);
+it exits with code 1 when there is no config directory (`%APPDATA%` or `HOME` unset).
+
+## First run and `gpulse config`
+
+`gpulse config` is an interactive setup wizard for the config file. It walks through:
+
+| Step | Key it sets | Choices |
+|---|---|---|
+| Theme | `theme` | built-in and user themes |
+| Update interval | `interval_ms` | `250`, `500`, `1000`, `2000`, `5000` ms |
+| Temperature unit | `temp_unit` | `c`, `f` |
+| Graph style | `graph_style` | `braille`, `block` |
+| Font size (Windows only) | `font_size` | `8`, `10`, `12`, `14`, `16`, `18`, `20` |
+
+and ends with a summary. A current value that is not one of the listed choices (e.g.
+`interval_ms = 750`) is offered as well. `↑` `↓` (or `k` `j`) choose, `Enter` goes to the next step
+and saves on the summary, `Esc` goes back; `Esc` on the first step cancels without
+saving. On Windows, a changed font size also updates the Windows Terminal shortcut if
+it is installed (see `--install-shortcut`).
+
+- Only `--config PATH` may follow `config`; it edits that file instead of the default.
+- It needs an interactive terminal; otherwise it exits with an error.
+- It never changes `shown_panels`, `panel_order` or `gpu`. Change those with the
+  options menu (`o`) or in the file.
+
+The wizard also runs on first launch: when the config file does not exist and both
+stdin and stdout are a terminal, `gpulse` runs it once and then opens the monitor.
+Cancelling it on first run still writes the defaults, so it does not appear again. A
+non-interactive first launch writes the defaults silently. `--demo`, `--help`,
+`--version`, `--install-shortcut`, `--uninstall-shortcut` and `--print-config-path`
+never start the wizard, and `--demo` does not create a config file.
+
+The one-line installers run `gpulse config` after a fresh install; see the README.
 
 ## Format
 

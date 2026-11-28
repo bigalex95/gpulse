@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Project website at <https://bigalex95.github.io/gpulse/>, deployed to GitHub Pages from `site/`, with short install commands (`curl -fsSL https://bigalex95.github.io/gpulse/install.sh | sh`, `irm https://bigalex95.github.io/gpulse/install.ps1 | iex`). The raw GitHub URLs keep working.
+- `gpulse config`: interactive setup wizard for theme, refresh interval, temperature unit, graph style and (Windows) font size.
+- The setup wizard runs once on the first interactive launch, when no config file exists yet.
+- `--print-config-path` prints the config file path.
+- Installers run `gpulse config` after a fresh install on an interactive terminal; `--no-config` (`install.sh`) and `-NoConfig` (`install.ps1`) skip it.
+
+### Changed
+
+- `--demo` no longer creates a config file when none exists.
+
 ## [0.1.0] - 2026-11-28
 
 ### Added
