@@ -49,7 +49,9 @@ maybe_configure() {
     cfg=$("$1" --print-config-path 2>/dev/null) || return 0   # older release: skip silently
     [ -n "$cfg" ] || return 0
     if [ -e "$cfg" ]; then say "run '$APP_NAME config' to change settings"; return 0; fi
-    if [ -t 1 ] && { : </dev/tty; } 2>/dev/null; then
+    # Subshell: a failed redirect on the special builtin ':' would otherwise
+    # exit the whole script instead of just failing the test.
+    if [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
         "$1" config </dev/tty || say "setup skipped; run '$APP_NAME config' later"
     else
         say "run '$APP_NAME config' to set up gpulse"
