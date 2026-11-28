@@ -24,7 +24,9 @@
       }
     });
   }
-  select(/Win/i.test(navigator.userAgent) ? "win" : "unix");
+  // userAgentData.platform when available; the UA fallback must not match "Darwin".
+  var uaPlatform = navigator.userAgentData && navigator.userAgentData.platform;
+  select(/Windows/i.test(uaPlatform || navigator.userAgent) ? "win" : "unix");
 
   function fallbackCopy(text) {
     var ta = document.createElement("textarea");
