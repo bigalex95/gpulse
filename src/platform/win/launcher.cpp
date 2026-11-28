@@ -245,6 +245,12 @@ int uninstall_shortcut() {
     return detail::uninstall_shortcut_at(detail::default_launcher_paths(), std::cout);
 }
 
+bool shortcut_installed() {
+    const fs::path lnk = detail::default_launcher_paths().shortcut;
+    std::error_code ec;
+    return !lnk.empty() && fs::exists(lnk, ec);
+}
+
 }  // namespace gp
 
 #endif  // _WIN32

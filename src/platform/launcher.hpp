@@ -31,6 +31,10 @@ int install_shortcut(int font_size);
 // ("nothing to remove" when neither exists). Exit 1 when the locations are unknown.
 int uninstall_shortcut();
 
+// Whether the Start-menu shortcut written by install_shortcut exists. Always false
+// off Windows.
+bool shortcut_installed();
+
 #ifdef _WIN32
 namespace detail {
 
