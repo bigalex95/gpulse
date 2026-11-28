@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gpulse: GPU &amp; system monitor for your terminal</title>
+<meta name="description" content="A fast, good-looking GPU &amp; system monitor for your terminal. Windows, Linux and macOS. One-line install.">
+<meta name="theme-color" content="#0a0d14">
+<link rel="stylesheet" href="style.css">
+<script>document.documentElement.classList.add("js")</script>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <p class="logo"><span class="dot" aria-hidden="true">&#9679;</span> gpulse</p>
+    <h1>A fast, good-looking GPU &amp; system monitor for your terminal</h1>
+    <p class="lede">CPU, GPU, memory, disks, network and GPU processes on one screen.
+      Windows, Linux and macOS. No drivers, no admin rights.</p>
+
+    <section class="install" aria-label="Install">
+      <div class="tabs" role="tablist" aria-label="Operating system">
+        <button class="tab" role="tab" id="tab-unix" aria-controls="cmd-unix" aria-selected="true" data-os="unix">Linux / macOS</button>
+        <button class="tab" role="tab" id="tab-win" aria-controls="cmd-win" aria-selected="false" data-os="win">Windows</button>
+      </div>
+      <div class="panel" role="tabpanel" id="cmd-unix" aria-labelledby="tab-unix">
+        <p class="hint">In a terminal:</p>
+        <div class="cmd">
+          <code><span class="prompt" aria-hidden="true">$ </span><span class="text">curl -fsSL https://bigalex95.github.io/gpulse/install.sh | sh</span></code>
+          <button class="copy" type="button" hidden>Copy</button>
+        </div>
+      </div>
+      <div class="panel" role="tabpanel" id="cmd-win" aria-labelledby="tab-win">
+        <p class="hint">In PowerShell:</p>
+        <div class="cmd">
+          <code><span class="prompt" aria-hidden="true">&gt; </span><span class="text">irm https://bigalex95.github.io/gpulse/install.ps1 | iex</span></code>
+          <button class="copy" type="button" hidden>Copy</button>
+        </div>
+      </div>
+      <p class="note">No root or admin needed. The installer verifies the release checksum,
+        then offers a short setup. Run it again any time to upgrade.</p>
+    </section>
+  </div>
+</header>
+
+<main>
+  <section class="shot wrap" aria-label="Screenshot">
+    <figure class="term">
+      <div class="term-bar" aria-hidden="true"><i></i><i></i><i></i><span>gpulse</span></div>
+      <img src="screenshot.svg" width="1080" height="648"
+           alt="gpulse dashboard showing CPU, GPU, memory, I/O and GPU process panels">
+    </figure>
+  </section>
+
+  <section class="features wrap" aria-labelledby="features-h">
+    <h2 id="features-h">What you get</h2>
+    <ul class="grid">
+      <li>
+        <h3>Five panels</h3>
+        <p><b>CPU</b> &middot; <b>GPU</b> &middot; <b>Memory</b> &middot; <b>IO</b> &middot; <b>Processes</b>.
+          Per-thread CPU strips, GPU load, VRAM, temperature and power, disk and network
+          rates, and which processes use the GPU.</p>
+      </li>
+      <li>
+        <h3>Windows, Linux, macOS</h3>
+        <p>One binary per OS. It reads only what the OS exposes to a normal user, and
+          metrics your system does not provide are hidden, never shown as fake zeros.</p>
+      </li>
+      <li>
+        <h3>Themes</h3>
+        <p>Built-in <code>aurora</code>, <code>btop</code> and <code>nord</code>. Press
+          <kbd>t</kbd> to switch, or drop your own <code>*.theme</code> file into the
+          config folder.</p>
+      </li>
+      <li>
+        <h3>Quick setup</h3>
+        <p><code>gpulse config</code> walks you through theme, refresh rate, temperature
+          unit and graph style. It runs once after install; run it again whenever you like.</p>
+      </li>
+      <li>
+        <h3>Light and quiet</h3>
+        <p>About 5&nbsp;MB working set and under 1&nbsp;% of one core. No daemon, no tray
+          icon, no telemetry, no network access.</p>
+      </li>
+      <li>
+        <h3>Fits your terminal</h3>
+        <p>Two columns on wide windows, one on narrow ones. Toggle panels with
+          <kbd>1</kbd>&ndash;<kbd>5</kbd>, open options with <kbd>o</kbd>.</p>
+      </li>
+    </ul>
+  </section>
+
+  <section class="demo wrap" aria-labelledby="demo-h">
+    <h2 id="demo-h">Try it without a GPU</h2>
+    <p>Demo mode shows simulated data, so you can look around on any machine:</p>
+    <div class="cmd small">
+      <code><span class="prompt" aria-hidden="true">$ </span><span class="text">gpulse --demo</span></code>
+      <button class="copy" type="button" hidden>Copy</button>
+    </div>
+    <p class="muted">Scenarios: <code>idle</code>, <code>work</code> (default),
+      <code>game</code>, <code>ml</code>, e.g. <code>gpulse --demo ml</code>.</p>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <nav class="links" aria-label="Project links">
+      <a href="https://github.com/bigalex95/gpulse">GitHub</a>
+      <a href="https://github.com/bigalex95/gpulse/releases">Releases</a>
+      <a href="https://github.com/bigalex95/gpulse#readme">Docs</a>
+    </nav>
+    <details class="uninstall">
+      <summary>Uninstall</summary>
+      <p>Linux / macOS (removes the binary; <code>~/.config/gpulse</code> is kept):</p>
+      <pre><code>curl -fsSL https://bigalex95.github.io/gpulse/install.sh | sh -s -- --uninstall</code></pre>
+      <p>Windows (removes the shortcut, install folder and <code>PATH</code> entry; your config is kept):</p>
+      <pre><code>&amp; ([scriptblock]::Create((irm https://bigalex95.github.io/gpulse/install.ps1))) -Uninstall</code></pre>
+    </details>
+    <p class="muted">gpulse is open source under the
+      <a href="https://github.com/bigalex95/gpulse/blob/main/LICENSE">MIT License</a>.</p>
+  </div>
+</footer>
+<script src="main.js" defer></script>
+</body>
+</html>
