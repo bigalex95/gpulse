@@ -143,9 +143,10 @@ int main(int argc, char** argv) {
     const gp::Startup startup =
         gp::decide_startup(cli, cfg_path.empty(), cfg_exists || ec, gp::is_interactive_terminal());
     if (startup == gp::Startup::WizardThenMonitor) {
-        // Saved, cancelled (defaults saved) or failed: the monitor opens either way with
-        // what is on disk now.
-        gp::run_config_command(cfg_path, true);
+        // Saved, cancelled (defaults saved) or failed: the monitor opens with what is on
+        // disk now. Ctrl+C or a signal saves the defaults and exits without the monitor.
+        if (gp::run_config_command(cfg_path, true) == gp::kExitInterrupted)
+            return gp::kExitInterrupted;
         load = gp::load_config_file(cfg_path);
     }
     std::vector<std::string> warnings = std::move(load.warnings);

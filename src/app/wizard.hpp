@@ -19,14 +19,18 @@ struct WizardState {
     std::vector<WizardStep> steps;
     std::size_t index = 0;
     bool done = false, cancelled = false;
+    bool interrupted = false;  // ended by Ctrl+C or SIGINT/SIGTERM (set by run_wizard)
 };
+
+// Exit code of a wizard run ended by Ctrl+C or a signal (128 + SIGINT, as shells use).
+inline constexpr int kExitInterrupted = 130;
 
 // Steps: Theme, Interval, TempUnit, Graph, [FontSize when windows], Summary.
 WizardState make_wizard(Config start, bool windows);
 
 // Prev/Next cycle the current step's choice (wrapping) and write it into cfg at once.
 // Enter advances; Enter on Summary sets done. Back goes one step back; Back on the
-// first step sets cancelled. No-op once done or cancelled.
+// first step sets cancelled. No-op once done, cancelled or interrupted.
 void wizard_key(WizardState& s, WizardKey k, const std::vector<std::string>& theme_names);
 
 // Labels of the current step's choices (empty on Summary). Interval and font size
@@ -40,7 +44,16 @@ std::size_t wizard_selected(const WizardState& s, const std::vector<std::string>
 // option_lines rows for the fields the wizard edits, in step order.
 std::vector<OptionLine> wizard_summary(const WizardState& s);
 
-// done || (cancelled && first_run): a cancelled first run still writes its config.
+// done || ((cancelled || interrupted) && first_run): a cancelled or interrupted first
+// run still writes its config, so the wizard does not appear again.
 bool wizard_should_save(const WizardState& s, bool first_run);
+
+// Config to write when wizard_should_save: `start` (what the wizard began with, the
+// defaults on a first run) when interrupted, else s.cfg.
+const Config& wizard_save_config(const WizardState& s, const Config& start);
+
+// Exit code of a wizard run: kExitInterrupted when interrupted (whether or not the save
+// worked), else 0 when ok, 1 when not.
+int wizard_exit_code(const WizardState& s, bool ok);
 
 }  // namespace gp

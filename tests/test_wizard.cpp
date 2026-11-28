@@ -179,4 +179,35 @@ TEST_CASE("wizard: should_save") {
     CHECK_FALSE(gp::wizard_should_save(s, false));
     s.cancelled = false;
     CHECK_FALSE(gp::wizard_should_save(s, false));
+    // Ctrl+C / signal: a first run still saves (defaults), `gpulse config` does not.
+    s.interrupted = true;
+    CHECK(gp::wizard_should_save(s, true));
+    CHECK_FALSE(gp::wizard_should_save(s, false));
+}
+
+TEST_CASE("wizard: keys are ignored once interrupted") {
+    auto s = gp::make_wizard({}, false);
+    s.interrupted = true;
+    gp::wizard_key(s, WizardKey::Enter, kNames);
+    CHECK(s.index == 0);
+    CHECK_FALSE(s.done);
+}
+
+TEST_CASE("wizard: save config and exit code") {
+    Config start;
+    start.theme = "aurora";
+    auto s = gp::make_wizard(start, false);
+    s.cfg.theme = "nord";
+    s.cancelled = true;
+    CHECK(gp::wizard_save_config(s, start).theme == "nord");
+    s.cancelled = false;
+    s.interrupted = true;  // an interrupted run saves what it started from
+    CHECK(gp::wizard_save_config(s, start).theme == "aurora");
+
+    CHECK(gp::wizard_exit_code(s, true) == gp::kExitInterrupted);
+    CHECK(gp::wizard_exit_code(s, false) == gp::kExitInterrupted);
+    CHECK(gp::kExitInterrupted == 130);
+    s.interrupted = false;
+    CHECK(gp::wizard_exit_code(s, true) == 0);
+    CHECK(gp::wizard_exit_code(s, false) == 1);
 }

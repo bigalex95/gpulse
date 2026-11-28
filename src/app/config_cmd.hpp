@@ -21,8 +21,9 @@ ConfigCmdCheck check_config_cmd(const std::filesystem::path& cfg_path, bool inte
 std::string config_cmd_error(ConfigCmdCheck c);
 
 // Fullscreen FTXUI wizard drawn in the colors of the theme selected in s.cfg.theme
-// (first theme when unknown). Up/k, Down/j, Enter, Esc drive wizard_key; Ctrl+C cancels.
-// Returns when s.done or s.cancelled; true when done.
+// (first theme when unknown). Up/k, Down/j, Enter, Esc drive wizard_key; Ctrl+C,
+// SIGINT and SIGTERM set s.interrupted. Returns when s.done, s.cancelled or
+// s.interrupted; true when done.
 bool run_wizard(WizardState& s, const std::vector<Theme>& themes);
 
 // One wizard frame (title, step n/N, choices or summary, key hints) in `th`'s colors.
@@ -32,7 +33,9 @@ ftxui::Element render_wizard(const WizardState& s, const Theme& th,
 
 // `gpulse config`: loads cfg_path, runs the wizard and saves when wizard_should_save
 // (printing "saved <path>", else "no changes"). On Windows a changed font size refreshes
-// an installed Start-menu shortcut. Returns 0 when saved or cancelled, 1 on error.
+// an installed Start-menu shortcut. An interrupted first run saves the config it loaded
+// (the defaults). Returns wizard_exit_code: kExitInterrupted (130) when interrupted,
+// else 0 when saved or cancelled, 1 on error.
 int run_config_command(const std::filesystem::path& cfg_path, bool first_run);
 
 }  // namespace gp

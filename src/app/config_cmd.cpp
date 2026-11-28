@@ -135,7 +135,7 @@ bool run_wizard(WizardState& s, const std::vector<Theme>& themes_in) {
     auto root = ftxui::CatchEvent(renderer, [&](ftxui::Event e) {
         using ftxui::Event;
         if (e == Event::CtrlC) {
-            s.cancelled = true;
+            s.interrupted = true;
         } else if (e == Event::ArrowUp || e == Event::Character('k')) {
             wizard_key(s, WizardKey::Prev, names);
         } else if (e == Event::ArrowDown || e == Event::Character('j')) {
@@ -147,13 +147,13 @@ bool run_wizard(WizardState& s, const std::vector<Theme>& themes_in) {
         } else {
             return false;
         }
-        if (s.done || s.cancelled) screen.Exit();
+        if (s.done || s.cancelled || s.interrupted) screen.Exit();
         return true;
     });
 
     const SignalGuard sigint(SIGINT), sigterm(SIGTERM);
     screen.Loop(root);
-    if (!s.done) s.cancelled = true;  // loop ended by a signal
+    if (!s.done && !s.cancelled) s.interrupted = true;  // loop ended by a signal
     return s.done;
 }
 
@@ -182,16 +182,17 @@ int run_config_command(const std::filesystem::path& cfg_path, bool first_run) {
     for (const std::string& w : warnings) std::cerr << kAppName << ": " << w << '\n';
     if (!wizard_should_save(s, first_run)) {
         std::cout << "no changes\n";
-        return 0;
+        return wizard_exit_code(s, true);
     }
-    if (!save_config_file(cfg_path, s.cfg)) {
+    const Config& out = wizard_save_config(s, load.cfg);
+    if (!save_config_file(cfg_path, out)) {
         std::cerr << kAppName << ": cannot write " << path_utf8(cfg_path) << '\n';
-        return 1;
+        return wizard_exit_code(s, false);
     }
     std::cout << "saved " << path_utf8(cfg_path) << '\n';
-    if (windows && s.cfg.font_size != old_font && shortcut_installed())
-        return install_shortcut(s.cfg.font_size) == 0 ? 0 : 1;
-    return 0;
+    if (windows && out.font_size != old_font && shortcut_installed())
+        return wizard_exit_code(s, install_shortcut(out.font_size) == 0);
+    return wizard_exit_code(s, true);
 }
 
 }  // namespace gp

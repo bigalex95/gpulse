@@ -78,7 +78,7 @@ WizardState make_wizard(Config start, bool windows) {
 }
 
 void wizard_key(WizardState& s, WizardKey k, const std::vector<std::string>& theme_names) {
-    if (s.done || s.cancelled) return;
+    if (s.done || s.cancelled || s.interrupted) return;
     switch (k) {
     case WizardKey::Prev:
     case WizardKey::Next:
@@ -162,7 +162,16 @@ std::vector<OptionLine> wizard_summary(const WizardState& s) {
 }
 
 bool wizard_should_save(const WizardState& s, bool first_run) {
-    return s.done || (s.cancelled && first_run);
+    return s.done || ((s.cancelled || s.interrupted) && first_run);
+}
+
+const Config& wizard_save_config(const WizardState& s, const Config& start) {
+    return s.interrupted ? start : s.cfg;
+}
+
+int wizard_exit_code(const WizardState& s, bool ok) {
+    if (s.interrupted) return kExitInterrupted;
+    return ok ? 0 : 1;
 }
 
 }  // namespace gp
