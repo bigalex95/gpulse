@@ -42,12 +42,15 @@ it is installed (see `--install-shortcut`).
 
 The wizard also runs on first launch: when the config file does not exist and both
 stdin and stdout are a terminal, `gpulse` runs it once and then opens the monitor.
-Cancelling it on first run still writes the defaults, so it does not appear again. A
+Cancelling it on first run still writes the defaults, so it does not appear again.
+`Ctrl+C` (or SIGINT/SIGTERM) on first run also writes the defaults, then exits with code
+130 without opening the monitor; in `gpulse config` it exits with code 130 without
+saving. A
 non-interactive first launch writes the defaults silently. `--demo`, `--help`,
 `--version`, `--install-shortcut`, `--uninstall-shortcut` and `--print-config-path`
 never start the wizard, and `--demo` does not create a config file.
 
-The one-line installers run `gpulse config` after a fresh install; see the README.
+The one-line installers run `gpulse config` when no config file exists yet; see the README.
 
 ## Format
 

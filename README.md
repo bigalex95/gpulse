@@ -54,7 +54,7 @@ from the repository, e.g.
 `https://raw.githubusercontent.com/bigalex95/gpulse/main/install.sh` (or
 `install.ps1`); those URLs keep working.
 
-After a fresh install on an interactive terminal, the installers run `gpulse config`
+When no config file exists yet and the terminal is interactive, the installers run `gpulse config`
 (see [Setup wizard](#setup-wizard)). If a config file already exists they print
 `run 'gpulse config' to change settings`; without a terminal they print
 `run 'gpulse config' to set up gpulse`. Pass `--no-config` (`install.sh`) or
@@ -169,7 +169,8 @@ code 1 if there is no config directory).
 
 `gpulse config` opens an interactive setup wizard: theme, refresh interval
 (250, 500, 1000, 2000 or 5000 ms), temperature unit, graph style and, on Windows, font
-size (the Windows Terminal shortcut is updated if it exists), then a summary. `↑` `↓`
+size (when the font size changes, the Windows Terminal shortcut is updated if it
+exists), then a summary. `↑` `↓`
 (or `k` `j`) choose, `Enter` goes to the next step and saves on the summary, `Esc` goes
 back (on the first step it cancels). It needs an interactive terminal; only
 `--config PATH` may follow `config`. Panels and GPU selection are not changed; use `o`

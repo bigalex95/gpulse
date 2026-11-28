@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `gpulse config`: interactive setup wizard for theme, refresh interval, temperature unit, graph style and (Windows) font size.
 - The setup wizard runs once on the first interactive launch, when no config file exists yet.
 - `--print-config-path` prints the config file path.
-- Installers run `gpulse config` after a fresh install on an interactive terminal; `--no-config` (`install.sh`) and `-NoConfig` (`install.ps1`) skip it.
+- Installers run `gpulse config` when no config file exists yet and the terminal is interactive; `--no-config` (`install.sh`) and `-NoConfig` (`install.ps1`) skip it.
 
 ### Changed
 
