@@ -126,7 +126,9 @@ int main(int argc, char** argv) {
             std::cerr << gp::kAppName << ": " << gp::config_cmd_error(chk) << '\n';
             return 1;
         }
-        return gp::run_config_command(cfg_path, !std::filesystem::exists(cfg_path, ec));
+        // An exists() error (ec set) is not a first run: never save over a file we cannot see.
+        const bool first_run = !std::filesystem::exists(cfg_path, ec) && !ec;
+        return gp::run_config_command(cfg_path, first_run);
     }
 
     gp::ConfigLoad load = cfg_path.empty() ? gp::ConfigLoad{} : gp::load_config_file(cfg_path);
