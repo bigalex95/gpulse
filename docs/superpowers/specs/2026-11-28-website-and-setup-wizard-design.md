@@ -124,6 +124,9 @@ Wizard:
   are preserved; panels are never touched.
 - Cancel (Esc on first step / Ctrl+C) leaves the file unchanged. On a first
   run, cancel still writes defaults so the wizard does not reappear.
+- Ctrl+C or a signal (interrupt) differs from Esc only in what follows: on a
+  first run gpulse saves defaults and exits (exit 130) instead of opening the
+  monitor. (Decided during implementation, 2026-11-28.)
 
 ### 3. First run
 
