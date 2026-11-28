@@ -3,6 +3,8 @@
 A lightweight, btop-style terminal system monitor with first-class GPU monitoring,
 for Windows, Linux and macOS.
 
+Website: <https://bigalex95.github.io/gpulse/>
+
 <p align="center"><img src="docs/screenshot.svg" alt="gpulse dashboard" width="900"></p>
 
 ## Features
@@ -33,19 +35,38 @@ Windows (PowerShell, no admin; installs to `%LOCALAPPDATA%\Programs\gpulse`, add
 the user `PATH` and creates a Start-menu shortcut):
 
 ```powershell
-irm https://raw.githubusercontent.com/bigalex95/gpulse/main/install.ps1 | iex
+irm https://bigalex95.github.io/gpulse/install.ps1 | iex
 ```
 
 Linux (x86_64) and macOS (installs to `~/.local/bin`, no root):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/bigalex95/gpulse/main/install.sh | sh
+curl -fsSL https://bigalex95.github.io/gpulse/install.sh | sh
 ```
 
 Both installers download the release archive and `SHA256SUMS.txt`, verify the
 checksum and change nothing if the download or the check fails. Running them again
 upgrades in place. The macOS installer clears the quarantine attribute on the binary
 (v1 releases are not signed or notarized).
+
+The short URLs are served by the project website. The same scripts are also available
+from the repository, e.g.
+`https://raw.githubusercontent.com/bigalex95/gpulse/main/install.sh` (or
+`install.ps1`); those URLs keep working.
+
+When no config file exists yet and the terminal is interactive, the installers run `gpulse config`
+(see [Setup wizard](#setup-wizard)). If a config file already exists they print
+`run 'gpulse config' to change settings`; without a terminal they print
+`run 'gpulse config' to set up gpulse`. Pass `--no-config` (`install.sh`) or
+`-NoConfig` (`install.ps1`) to skip this step:
+
+```sh
+curl -fsSL https://bigalex95.github.io/gpulse/install.sh | sh -s -- --no-config
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://bigalex95.github.io/gpulse/install.ps1))) -NoConfig
+```
 
 ### Pin a version or change the install directory
 
@@ -56,18 +77,18 @@ upgrades in place. The macOS installer clears the quarantine attribute on the bi
 | `GPULSE_REPO` | GitHub repository to download from | `bigalex95/gpulse` |
 
 ```powershell
-$env:GPULSE_VERSION = '0.1.0'; irm https://raw.githubusercontent.com/bigalex95/gpulse/main/install.ps1 | iex
+$env:GPULSE_VERSION = '0.1.0'; irm https://bigalex95.github.io/gpulse/install.ps1 | iex
 ```
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/bigalex95/gpulse/main/install.sh | GPULSE_VERSION=0.1.0 sh
+curl -fsSL https://bigalex95.github.io/gpulse/install.sh | GPULSE_VERSION=0.1.0 sh
 # or
-curl -fsSL https://raw.githubusercontent.com/bigalex95/gpulse/main/install.sh | sh -s -- --version 0.1.0
+curl -fsSL https://bigalex95.github.io/gpulse/install.sh | sh -s -- --version 0.1.0
 ```
 
-Explicit options win over the variables. `install.sh` also accepts `--prefix DIR` and `--source DIR` (install from a local
-archive and `SHA256SUMS.txt`); `install.ps1` accepts `-Version`, `-InstallDir` and
-`-Source` when run as a script.
+Explicit options win over the variables. `install.sh` also accepts `--prefix DIR`, `--source DIR` (install from a local
+archive and `SHA256SUMS.txt`) and `--no-config`; `install.ps1` accepts `-Version`,
+`-InstallDir`, `-Source` and `-NoConfig` when run as a script.
 
 ### Uninstall
 
@@ -75,13 +96,13 @@ Windows (removes the shortcut, the install directory and its `PATH` entry; your 
 in `%APPDATA%\gpulse` is kept):
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/bigalex95/gpulse/main/install.ps1))) -Uninstall
+& ([scriptblock]::Create((irm https://bigalex95.github.io/gpulse/install.ps1))) -Uninstall
 ```
 
 Linux and macOS (removes the binary; `~/.config/gpulse` is kept):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/bigalex95/gpulse/main/install.sh | sh -s -- --uninstall
+curl -fsSL https://bigalex95.github.io/gpulse/install.sh | sh -s -- --uninstall
 ```
 
 If you installed with `--prefix DIR` (or `GPULSE_INSTALL_DIR`), pass the same
@@ -123,6 +144,9 @@ Summary of `gpulse --help`:
 
 ```text
 gpulse [options]
+gpulse config [--config PATH]
+
+  config             Interactive setup wizard for the config file
 
   --demo [SCENARIO]  Show simulated data: idle, work (default), game, ml
   --theme NAME       Theme for this run (aurora, btop, nord or a user theme)
@@ -132,12 +156,29 @@ gpulse [options]
                      Windows: Start-menu shortcut opening a maximised Windows
                      Terminal profile with font size N (6-32, default: config)
   --uninstall-shortcut  Remove that shortcut and profile
+  --print-config-path  Print the config file path and exit
   --version          Print version and exit
   --help             Print this help and exit
 ```
 
 `--theme` and `--interval` apply to the current run only; they are not written to the
-config file.
+config file. `--print-config-path` prints the path of the config file in use (exit
+code 1 if there is no config directory).
+
+### Setup wizard
+
+`gpulse config` opens an interactive setup wizard: theme, refresh interval
+(250, 500, 1000, 2000 or 5000 ms), temperature unit, graph style and, on Windows, font
+size (when the font size changes, the Windows Terminal shortcut is updated if it
+exists), then a summary. `↑` `↓`
+(or `k` `j`) choose, `Enter` goes to the next step and saves on the summary, `Esc` goes
+back (on the first step it cancels). It needs an interactive terminal; only
+`--config PATH` may follow `config`. Panels and GPU selection are not changed; use `o`
+or the config file for those.
+
+The wizard also runs once on first launch, when there is no config file yet and gpulse
+runs in an interactive terminal; the monitor opens afterwards. See
+[docs/configuration.md](docs/configuration.md#first-run-and-gpulse-config).
 
 ### Keys
 

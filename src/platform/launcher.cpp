@@ -59,6 +59,8 @@ int uninstall_shortcut() {
     std::cerr << kAppName << ": --uninstall-shortcut is only supported on Windows\n";
     return 1;
 }
+
+bool shortcut_installed() { return false; }
 #endif
 
 }  // namespace gp

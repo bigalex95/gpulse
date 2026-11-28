@@ -6,6 +6,8 @@
 
 #include "app/app.hpp"
 #include "app/cli.hpp"
+#include "app/config_cmd.hpp"
+#include "app/first_run.hpp"
 #include "app/sampler.hpp"
 #include "collect/collector.hpp"
 #include "app_info.hpp"
@@ -13,6 +15,7 @@
 #include "config/config.hpp"
 #include "config/paths.hpp"
 #include "platform/launcher.hpp"
+#include "platform/tty.hpp"
 #include "ui/theme.hpp"
 
 namespace {
@@ -25,6 +28,10 @@ void print_help(std::ostream& out) {
     out << gp::kAppName << ' ' << gp::kVersion << " - terminal system monitor with GPU\n"
         << "\n"
         << "Usage: " << gp::kAppName << " [options]\n"
+        << "       " << gp::kAppName << " config [--config PATH]\n"
+        << "\n"
+        << "Commands:\n"
+        << "  config             Interactive setup wizard for the config file\n"
         << "\n"
         << "Options:\n"
         << "  --demo [SCENARIO]  Show simulated data: idle, work (default), game, ml\n"
@@ -35,6 +42,7 @@ void print_help(std::ostream& out) {
         << "                     Windows: Start-menu shortcut opening a maximised Windows\n"
         << "                     Terminal profile with font size N (6-32, default: config)\n"
         << "  --uninstall-shortcut  Remove that shortcut and profile\n"
+        << "  --print-config-path  Print the config file path and exit\n"
         << "  --version          Print version and exit\n"
         << "  --help             Print this help and exit\n"
         << "\n"
@@ -101,6 +109,28 @@ int main(int argc, char** argv) {
     // Empty when there is no --config and no config dir (%APPDATA% / HOME unset):
     // defaults are used and nothing is read or written (never into the CWD).
     const std::filesystem::path cfg_path = cli.config ? *cli.config : gp::config_file();
+    if (cli.print_config_path) {
+        if (cfg_path.empty()) {
+            std::cerr << gp::kAppName << ": " << gp::config_cmd_error(gp::ConfigCmdCheck::NoConfigDir)
+                      << '\n';
+            return 1;
+        }
+        const std::u8string u8 = cfg_path.u8string();  // string() throws on unmappable chars
+        std::cout << std::string(u8.begin(), u8.end()) << '\n';
+        return 0;
+    }
+    std::error_code ec;
+    if (cli.config_cmd) {
+        const gp::ConfigCmdCheck chk = gp::check_config_cmd(cfg_path, gp::is_interactive_terminal());
+        if (chk != gp::ConfigCmdCheck::Ok) {
+            std::cerr << gp::kAppName << ": " << gp::config_cmd_error(chk) << '\n';
+            return 1;
+        }
+        // An exists() error (ec set) is not a first run: never save over a file we cannot see.
+        const bool first_run = !std::filesystem::exists(cfg_path, ec) && !ec;
+        return gp::run_config_command(cfg_path, first_run);
+    }
+
     gp::ConfigLoad load = cfg_path.empty() ? gp::ConfigLoad{} : gp::load_config_file(cfg_path);
     if (cfg_path.empty()) load.warnings.push_back("config dir unavailable");
     if (cli.uninstall_shortcut) return gp::uninstall_shortcut();
@@ -108,11 +138,21 @@ int main(int argc, char** argv) {
         for (const std::string& w : load.warnings) std::cerr << gp::kAppName << ": " << w << '\n';
         return gp::install_shortcut(cli.font_size.value_or(load.cfg.font_size));
     }
+    // First run (no file yet): the setup wizard on an interactive terminal, else write the
+    // defaults so the file exists to edit (before CLI overrides, which apply to this run only).
+    const bool cfg_exists = !cfg_path.empty() && std::filesystem::exists(cfg_path, ec) && !ec;
+    // An error from exists() (ec set) counts as present: never overwrite a file we cannot see.
+    const gp::Startup startup =
+        gp::decide_startup(cli, cfg_path.empty(), cfg_exists || ec, gp::is_interactive_terminal());
+    if (startup == gp::Startup::WizardThenMonitor) {
+        // Saved, cancelled (defaults saved) or failed: the monitor opens with what is on
+        // disk now. Ctrl+C or a signal saves the defaults and exits without the monitor.
+        if (gp::run_config_command(cfg_path, true) == gp::kExitInterrupted)
+            return gp::kExitInterrupted;
+        load = gp::load_config_file(cfg_path);
+    }
     std::vector<std::string> warnings = std::move(load.warnings);
-    // First run: write the defaults so the file exists to edit (before CLI overrides,
-    // which apply to this run only).
-    std::error_code ec;
-    if (!cfg_path.empty() && !std::filesystem::exists(cfg_path, ec) && !ec &&
+    if (startup != gp::Startup::Monitor && !std::filesystem::exists(cfg_path, ec) && !ec &&
         !gp::save_config_file(cfg_path, load.cfg))
         warnings.push_back("config: cannot create the config file");
     const std::filesystem::path cfg_dir = gp::config_dir();

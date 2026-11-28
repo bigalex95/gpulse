@@ -5,13 +5,16 @@
 #   curl -fsSL https://raw.githubusercontent.com/bigalex95/gpulse/main/install.sh | sh
 #   curl -fsSL .../install.sh | sh -s -- --version 0.1.0
 #
-# Usage: install.sh [--version V] [--source DIR] [--prefix DIR] [--uninstall]
+# Usage: install.sh [--version V] [--source DIR] [--prefix DIR] [--no-config]
+#                   [--uninstall]
 #   --version V    release to install: latest or e.g. 0.1.0 / v0.1.0
 #                  (default: $GPULSE_VERSION or latest)
 #   --source DIR   take the archive and SHA256SUMS.txt (sha256sum format) from
 #                  DIR instead of downloading them from GitHub
 #   --prefix DIR   install directory (default: $GPULSE_INSTALL_DIR or
 #                  ~/.local/bin)
+#   --no-config    do not offer the 'gpulse config' setup wizard (it runs only
+#                  when no config file exists and a terminal is available)
 #   --uninstall    remove the installed binary
 #
 # The GitHub repository comes from $GPULSE_REPO (default bigalex95/gpulse).
@@ -28,6 +31,7 @@ version_from="GPULSE_VERSION"  # names the source of $version in errors
 source_dir=
 prefix="${GPULSE_INSTALL_DIR:-${HOME}/.local/bin}"
 uninstall=0
+no_config=0
 
 say() { printf '%s\n' "$*"; }
 die() {
@@ -35,7 +39,23 @@ die() {
     exit 1
 }
 usage() {
-    say "usage: install.sh [--version V] [--source DIR] [--prefix DIR] [--uninstall]"
+    say "usage: install.sh [--version V] [--source DIR] [--prefix DIR] [--no-config] [--uninstall]"
+}
+
+# Runs the setup wizard after a fresh install. Answers come from /dev/tty, so it
+# also works when this script itself arrives on stdin (curl | sh).
+maybe_configure() {
+    [ "$no_config" = 1 ] && return 0
+    cfg=$("$1" --print-config-path 2>/dev/null) || return 0   # older release: skip silently
+    [ -n "$cfg" ] || return 0
+    if [ -e "$cfg" ]; then say "run '$APP_NAME config' to change settings"; return 0; fi
+    # Subshell: a failed redirect on the special builtin ':' would otherwise
+    # exit the whole script instead of just failing the test.
+    if [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
+        "$1" config </dev/tty || say "setup skipped; run '$APP_NAME config' later"
+    else
+        say "run '$APP_NAME config' to set up gpulse"
+    fi
 }
 
 # Everything runs from main, called on the last line, so a truncated download
@@ -62,6 +82,7 @@ main() {
                 shift 2
                 ;;
             --prefix=*) prefix="${1#*=}"; shift ;;
+            --no-config) no_config=1; shift ;;
             --uninstall) uninstall=1; shift ;;
             -h | --help) usage; exit 0 ;;
             *) usage >&2; die "unknown option: $1" ;;
@@ -177,6 +198,7 @@ main() {
     esac
 
     "$target" --version
+    maybe_configure "$target"
 }
 
 main "$@"

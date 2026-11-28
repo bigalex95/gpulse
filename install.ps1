@@ -7,6 +7,8 @@
   (or takes them from -Source), verifies the SHA-256 checksum, replaces the
   contents of -InstallDir, adds -InstallDir to the user PATH and runs
   `gpulse.exe --install-shortcut` (Windows Terminal profile + Start-menu entry).
+  When no config file exists yet and the console is interactive, it then runs
+  the `gpulse config` setup wizard.
 
   Nothing is changed when the download or the checksum fails, or while gpulse
   is running from -InstallDir. Runs on Windows PowerShell 5.1 and PowerShell 7,
@@ -42,6 +44,10 @@
 .PARAMETER NoPath
   Testing aid: do not add or remove the user PATH entry.
 
+.PARAMETER NoConfig
+  Do not offer the `gpulse config` setup wizard (it runs only when no config
+  file exists and the console is interactive).
+
 .EXAMPLE
   irm https://raw.githubusercontent.com/bigalex95/gpulse/main/install.ps1 | iex
 
@@ -57,7 +63,8 @@ param(
     [string]$InstallDir = $(if ($env:GPULSE_INSTALL_DIR) { $env:GPULSE_INSTALL_DIR } else { "$env:LOCALAPPDATA\Programs\gpulse" }),
     [switch]$Uninstall,
     [switch]$NoShortcut,
-    [switch]$NoPath
+    [switch]$NoPath,
+    [switch]$NoConfig
 )
 
 function Invoke-GpulseInstaller {
@@ -67,7 +74,8 @@ function Invoke-GpulseInstaller {
         [string]$InstallDir,
         [bool]$Uninstall,
         [bool]$NoShortcut,
-        [bool]$NoPath
+        [bool]$NoPath,
+        [bool]$NoConfig
     )
 
     # Function scope: these do not leak into the caller's session under iex.
@@ -313,8 +321,39 @@ function Invoke-GpulseInstaller {
         if ($LASTEXITCODE -ne 0) { Write-Warning "$AppName --install-shortcut exited with $LASTEXITCODE" }
     }
 
+    if (-not $NoConfig) {
+        # Older releases reject --print-config-path (exit 2, usage on stderr): skip
+        # quietly. 'Continue' keeps stderr from becoming a terminating error on 5.1.
+        $cfg = $null
+        $eap = $ErrorActionPreference
+        $enc = $null
+        try {
+            $ErrorActionPreference = 'Continue'
+            # gpulse prints the path as UTF-8; decode it as such (restored below).
+            try { $enc = [Console]::OutputEncoding; [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { $enc = $null }
+            $out = & $exe --print-config-path 2>$null
+            if ($LASTEXITCODE -eq 0) { $cfg = ([string](@($out) | Select-Object -First 1)).Trim() }
+        } catch {
+            $cfg = $null
+        } finally {
+            if ($enc) { try { [Console]::OutputEncoding = $enc } catch { } }
+            $ErrorActionPreference = $eap
+        }
+        if ($cfg) {
+            if (Test-Path -LiteralPath $cfg) {
+                Write-Host "run '$AppName config' to change settings"
+            } elseif ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+                & $exe config
+                if ($LASTEXITCODE -ne 0) { Write-Host "setup skipped; run '$AppName config' later" }
+            } else {
+                Write-Host "run '$AppName config' to set up gpulse"
+            }
+        }
+    }
+
     & $exe --version
 }
 
 Invoke-GpulseInstaller -Version $Version -Source $Source -InstallDir $InstallDir `
-    -Uninstall:$Uninstall.IsPresent -NoShortcut:$NoShortcut.IsPresent -NoPath:$NoPath.IsPresent
+    -Uninstall:$Uninstall.IsPresent -NoShortcut:$NoShortcut.IsPresent -NoPath:$NoPath.IsPresent `
+    -NoConfig:$NoConfig.IsPresent
