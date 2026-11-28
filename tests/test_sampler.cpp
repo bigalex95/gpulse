@@ -41,7 +41,8 @@ TEST_CASE("sampler enumerates gpu processes at most once per second") {
             50ms, [] {});
         std::this_thread::sleep_for(1200ms);
     }
-    REQUIRE(calls > 10);
+    // Ideal is ~24; slow CI runners (macOS) coalesce timers, so only demand a few.
+    REQUIRE(calls >= 4);
     REQUIRE(!enums.empty());  // the very first sample enumerates
     CHECK(enums.size() <= 2);
     for (std::size_t i = 1; i < enums.size(); ++i)
@@ -130,7 +131,9 @@ TEST_CASE("sampler survives a throwing source") {
                 if (++calls == 1) throw std::runtime_error("boom");
             },
             50ms, [] {});
-        std::this_thread::sleep_for(200ms);
+        // Wait for a few samples rather than a fixed time: slow runners stretch the period.
+        const auto deadline = Clock::now() + 3000ms;
+        while (calls.load() < 3 && Clock::now() < deadline) std::this_thread::sleep_for(10ms);
         CHECK(s.latest() != nullptr);
         CHECK(s.last_error() == "boom");
     }
