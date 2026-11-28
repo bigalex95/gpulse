@@ -139,6 +139,27 @@ TEST_CASE("cli: flags") {
     CHECK(gp::parse_cli({"--version"}).version);
 }
 
+TEST_CASE("cli: config subcommand") {
+    auto o = gp::parse_cli({"config"});
+    CHECK(o.error.empty());
+    CHECK(o.config_cmd);
+
+    o = gp::parse_cli({"config", "--config", "x.conf"});
+    CHECK(o.error.empty());
+    CHECK(o.config_cmd);
+    REQUIRE(o.config);
+    CHECK(*o.config == std::filesystem::path("x.conf"));
+
+    CHECK_FALSE(gp::parse_cli({"--demo", "config"}).error.empty());
+    CHECK_FALSE(gp::parse_cli({"config", "--demo"}).error.empty());
+    CHECK_FALSE(gp::parse_cli({"config", "--bogus"}).error.empty());
+
+    o = gp::parse_cli({"--print-config-path"});
+    CHECK(o.error.empty());
+    CHECK(o.print_config_path);
+    CHECK_FALSE(gp::parse_cli({}).config_cmd);
+}
+
 TEST_CASE("cli: overrides clamp and fall back with warnings") {
     const auto themes = gp::merge_themes({});
     REQUIRE(themes.size() == 3);

@@ -23,8 +23,13 @@ CliOptions parse_cli(const std::vector<std::string>& args) {
     auto fail = [&o](std::string msg) {
         if (o.error.empty()) o.error = std::move(msg);
     };
-    for (std::size_t i = 0; i < args.size() && o.error.empty(); ++i) {
+    o.config_cmd = !args.empty() && args[0] == "config";
+    for (std::size_t i = o.config_cmd ? 1 : 0; i < args.size() && o.error.empty(); ++i) {
         const std::string& a = args[i];
+        if (o.config_cmd && a != "--config") {
+            fail("config: unexpected argument '" + a + "' (only --config PATH)");
+            continue;  // loop stops: error is set
+        }
         const bool has_value = i + 1 < args.size();
         auto value = [&]() -> const std::string* {
             if (!has_value || args[i + 1].rfind("--", 0) == 0) {
@@ -59,6 +64,8 @@ CliOptions parse_cli(const std::vector<std::string>& args) {
             o.install_shortcut = true;
         } else if (a == "--uninstall-shortcut") {
             o.uninstall_shortcut = true;
+        } else if (a == "--print-config-path") {
+            o.print_config_path = true;
         } else if (a == "--font-size") {
             if (const auto* v = value()) {
                 int n = 0;
