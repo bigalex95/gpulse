@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(gpulse VERSION 0.1.0 LANGUAGES CXX)
+project(gpulse VERSION 0.1.1 LANGUAGES CXX)
 
 set(APP_NAME gpulse CACHE STRING "Application name (binary name and displayed name)")
 
