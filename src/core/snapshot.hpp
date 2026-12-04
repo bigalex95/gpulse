@@ -26,6 +26,7 @@ struct MemSample {
 struct DiskSample {
     std::string name;
     uint64_t used = 0, total = 0;
+    std::optional<double> used_frac;  // df's percentage (Linux): used / (used + avail); else used / total
     std::optional<double> read_bps, write_bps;
 };
 
@@ -40,6 +41,7 @@ struct GpuSample {
     std::string name;
     GpuVendor vendor = GpuVendor::Other;
     bool integrated = false;
+    bool asleep = false;  // dGPU runtime-suspended; metrics deliberately not read so it is not woken
     std::optional<double> util;
     std::optional<uint64_t> vram_used, vram_total, shared_used;
     std::optional<double> temp_c, power_w;

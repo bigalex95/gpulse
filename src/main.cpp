@@ -162,6 +162,14 @@ int main(int argc, char** argv) {
     gp::Config cfg = load.cfg;
     gp::apply_overrides(cli, cfg, themes, warnings);
 
+    // The monitor draws with escape codes and waits for key presses: on a pipe, a file or
+    // /dev/null it would spam the output and never exit, so refuse it.
+    if (!gp::is_interactive_terminal()) {
+        for (const std::string& w : warnings) std::cerr << gp::kAppName << ": " << w << '\n';
+        std::cerr << gp::kAppName << ": the monitor needs an interactive terminal\n";
+        return 1;
+    }
+
     // Demo samples instantly: wait for it so the first frame has data. Real
     // collectors need ~1 s to start: draw at once, data follows.
     const auto first_wait = std::chrono::milliseconds(cli.demo ? 100 : 0);

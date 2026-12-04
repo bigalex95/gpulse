@@ -1,5 +1,7 @@
 // Port of the mockup's drawIO.
 
+#include <algorithm>
+
 #include "core/format.hpp"
 #include "ui/panel_util.hpp"
 #include "ui/panels.hpp"
@@ -54,7 +56,8 @@ void draw_io(DrawCtx& c, Rect r) {
     for (const DiskSample& d : c.snap.disks) {
         if (yy >= end) break;
         if (d.total == 0) continue;  // no size known: hide the disk rather than show 0/0G
-        const double v = static_cast<double>(d.used) / static_cast<double>(d.total);
+        const double v = d.used_frac ? std::clamp(*d.used_frac, 0.0, 1.0)
+                                     : static_cast<double>(d.used) / static_cast<double>(d.total);
         const std::string val = std::to_string(pu::js_round(v * 100)) + "% " +
                                 std::to_string(pu::js_round(pu::gib(static_cast<double>(d.used)))) +
                                 "/" +
