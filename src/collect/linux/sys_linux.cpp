@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <initializer_list>
 #include <map>
 #include <optional>
 #include <string>
@@ -55,27 +56,52 @@ std::vector<fs::path> list_dir(const fs::path& dir) {
     return out;
 }
 
-// CPU temperature input file: hwmon named k10temp/zenpower (temp1_input), coretemp
-// (the "Package id 0" input, else temp1_input) or cpu_thermal. Empty when none.
+// Input file of the first tempN_label in `dir` matching one of `labels` (earlier labels
+// win). Empty when no label matches.
+fs::path labeled_temp(const fs::path& dir, std::initializer_list<std::string_view> labels) {
+    std::vector<std::pair<std::string, fs::path>> temps;  // label, matching tempN_input
+    std::string buf;
+    for (const auto& f : list_dir(dir)) {
+        const std::string fname = f.filename().string();
+        if (!starts_with(fname, "temp") || fname.size() < 7 || fname.compare(fname.size() - 6, 6, "_label") != 0)
+            continue;
+        if (read_file(f, buf))
+            temps.emplace_back(std::string(trim(buf)), dir / (fname.substr(0, fname.size() - 6) + "_input"));
+    }
+    for (const std::string_view want : labels)
+        for (const auto& [label, input] : temps)
+            if (label == want) return input;
+    return {};
+}
+
+// First thermal zone whose type is x86_pkg_temp, else acpitz: the `temp` file. Empty if none.
+fs::path find_thermal_zone_temp(const fs::path& sys_root) {
+    std::string buf;
+    const auto zones = list_dir(sys_root / "class" / "thermal");
+    for (const std::string_view type : {"x86_pkg_temp", "acpitz"})
+        for (const auto& dir : zones)
+            if (starts_with(dir.filename().string(), "thermal_zone") && read_file(dir / "type", buf) &&
+                trim(buf) == type)
+                return dir / "temp";
+    return {};
+}
+
+// CPU temperature input file. hwmon k10temp/zenpower: "Tdie" (the real die temperature), else
+// "Tctl" (carries an offset on some Ryzen), else temp1_input; coretemp: "Package id 0", else
+// temp1_input; cpu_thermal: temp1_input. Without such a hwmon: the x86_pkg_temp or acpitz
+// thermal zone. Empty when none.
 fs::path find_cpu_temp(const fs::path& sys_root) {
     std::string buf;
     for (const auto& dir : list_dir(sys_root / "class" / "hwmon")) {
         if (!read_file(dir / "name", buf)) continue;
         const std::string_view name = trim(buf);
-        if (name == "k10temp" || name == "zenpower" || name == "cpu_thermal") return dir / "temp1_input";
-        if (name == "coretemp") {
-            for (const auto& f : list_dir(dir)) {
-                const std::string fname = f.filename().string();
-                if (!starts_with(fname, "temp") || fname.size() < 7 ||
-                    fname.compare(fname.size() - 6, 6, "_label") != 0)
-                    continue;
-                if (read_file(f, buf) && trim(buf) == "Package id 0")
-                    return dir / (fname.substr(0, fname.size() - 6) + "_input");
-            }
-            return dir / "temp1_input";
-        }
+        fs::path input;
+        if (name == "k10temp" || name == "zenpower") input = labeled_temp(dir, {"Tdie", "Tctl"});
+        else if (name == "coretemp") input = labeled_temp(dir, {"Package id 0"});
+        else if (name != "cpu_thermal") continue;
+        return input.empty() ? dir / "temp1_input" : input;
     }
-    return {};
+    return find_thermal_zone_temp(sys_root);
 }
 
 // scaling_cur_freq files of the first kMaxFreqCpus CPUs (numeric order).
@@ -120,6 +146,15 @@ std::string iface_ipv4(const std::string& iface) {
     return ip;
 }
 
+// Primary address of `iface`: IPv4 via getifaddrs, else a global IPv6 from `if_inet6`
+// (the contents of /proc/net/if_inet6). Empty when it has neither.
+std::string iface_ip(const std::string& iface, std::string_view if_inet6) {
+    std::string ip = iface_ipv4(iface);
+    if (ip.empty())
+        if (auto v6 = procfs::if_inet6_global(if_inet6, iface)) ip = std::move(*v6);
+    return ip;
+}
+
 struct MountDisk {
     std::string key;  // diskstats name
     DiskSample space;  // name, used, total
@@ -133,7 +168,7 @@ public:
             if (read_file(proc_ / "cpuinfo", buf_)) model_ = procfs::parse_cpu_model(buf_);
             temp_path_ = find_cpu_temp(sys_);
             freq_paths_ = find_cpufreq(sys_);
-            battery_dir_ = find_battery();
+            find_power_supplies();
 
             // Prime every delta-based source so the first sample() already has rates.
             if (read_file(proc_ / "stat", buf_)) prev_cpu_ = procfs::parse_proc_stat(buf_);
@@ -180,10 +215,19 @@ public:
     }
 
 private:
-    fs::path find_battery() const {
-        for (const auto& dir : list_dir(sys_ / "class" / "power_supply"))
-            if (starts_with(dir.filename().string(), "BAT")) return dir;
-        return {};
+    // Batteries (type "Battery", not a peripheral's scope "Device") and AC adapters (type
+    // "Mains"), whatever their names (BAT0, CMB0, macsmc-battery, ...).
+    void find_power_supplies() {
+        for (const auto& dir : list_dir(sys_ / "class" / "power_supply")) {
+            if (!read_file(dir / "type", buf_)) continue;
+            const std::string type(trim(buf_));
+            if (type == "Mains") {
+                mains_.push_back(dir);
+            } else if (type == "Battery") {
+                if (read_file(dir / "scope", buf_) && trim(buf_) == "Device") continue;
+                batteries_.push_back(dir);
+            }
+        }
     }
 
     void sample_cpu(CpuSample& cpu) {
@@ -246,6 +290,9 @@ private:
         // shows up via its rw mount. Only block devices are stat'ed (no network fs stalls).
         parsed.erase(std::remove_if(parsed.begin(), parsed.end(),
                                     [](const procfs::MountEntry& m) {
+                                        // Cheap name checks first: snap/loop and unsupported
+                                        // mounts are never stat'ed.
+                                        if (!procfs::is_real_mount(m)) return true;
                                         if (m.mount == "/" || !starts_with(m.device, "/dev/")) return false;
                                         struct statvfs st {};
                                         return statvfs(m.mount.c_str(), &st) == 0 && (st.f_flag & ST_RDONLY);
@@ -255,11 +302,18 @@ private:
             struct statvfs st {};
             if (statvfs(m.mount.c_str(), &st) != 0 || st.f_blocks == 0) continue;
             const uint64_t frsize = st.f_frsize ? st.f_frsize : st.f_bsize;
+            // Size and used like df; used_frac is df's percentage, used / (used + available to
+            // non-root users), so the root-reserved blocks count as neither.
+            const uint64_t total = static_cast<uint64_t>(st.f_blocks) * frsize;
+            const uint64_t used = static_cast<uint64_t>(st.f_blocks - std::min(st.f_bfree, st.f_blocks)) * frsize;
+            const uint64_t avail = static_cast<uint64_t>(st.f_bavail) * frsize;
+            if (used + avail == 0) continue;
             MountDisk d;
             d.key = disk_key(m.device);
             d.space.name = m.mount;
-            d.space.total = static_cast<uint64_t>(st.f_blocks) * frsize;
-            d.space.used = static_cast<uint64_t>(st.f_blocks - std::min(st.f_bfree, st.f_blocks)) * frsize;
+            d.space.used = used;
+            d.space.total = total;
+            d.space.used_frac = static_cast<double>(used) / static_cast<double>(used + avail);
             mounts_.push_back(std::move(d));
         }
     }
@@ -288,26 +342,25 @@ private:
         }
     }
 
-    // Primary interface: the default route's, else the busiest non-lo one (by rx+tx).
+    // Primary interface: the IPv4 default route's (lowest metric), else the IPv6 default
+    // route's, else the busiest non-virtual one (by rx+tx).
     void pick_iface(const std::map<std::string, procfs::NetDev>& devs, Clock::time_point now) {
         pick_valid_ = true;
         pick_time_ = now;
         std::string pick;
         if (read_file(proc_ / "net" / "route", buf_))
             if (auto r = procfs::default_route_iface(buf_); r && devs.count(*r)) pick = *r;
-        if (pick.empty()) {
-            uint64_t best = 0;
-            for (const auto& [name, d] : devs) {
-                if (name == "lo") continue;
-                const uint64_t total = d.rx + d.tx;
-                if (pick.empty() || total > best) {
-                    pick = name;
-                    best = total;
-                }
-            }
-        }
+        if (pick.empty() && read_file(proc_ / "net" / "ipv6_route", buf_))
+            if (auto r = procfs::default_route_iface_v6(buf_); r && devs.count(*r)) pick = *r;
+        if (pick.empty())
+            if (auto r = procfs::pick_fallback_iface(devs)) pick = std::move(*r);
         if (pick != iface_ || !ip_valid_ || now - ip_time_ >= kSlowRefresh) {
-            ip_ = pick.empty() ? std::string() : iface_ipv4(pick);
+            if (pick.empty()) {
+                ip_.clear();
+            } else {
+                if (!read_file(proc_ / "net" / "if_inet6", buf_)) buf_.clear();
+                ip_ = iface_ip(pick, buf_);
+            }
             ip_valid_ = true;
             ip_time_ = now;
         }
@@ -340,23 +393,58 @@ private:
         net_prev_t_ = now;
     }
 
+    // Several batteries are combined: charge-weighted when every one reports energy (or every
+    // one charge; units are not mixed), else the mean of their capacity. Charging = any battery charging, or any
+    // "Full"/"Not charging" (charge limit) one with an AC adapter online. Without any
+    // adapter entry "Full" still counts as plugged in.
     void sample_battery(std::optional<BatterySample>& battery) {
-        if (battery_dir_.empty()) return;
-        const auto cap = read_u64(battery_dir_ / "capacity", buf_);
-        if (!cap || *cap > 100) return;
-        // "Full" = plugged in at 100%: counts as charging (on AC).
-        bool charging = false;
-        if (read_file(battery_dir_ / "status", buf_)) {
-            const std::string_view st = trim(buf_);
-            charging = st == "Charging" || st == "Full";
+        if (batteries_.empty()) return;
+        bool mains_online = false;
+        for (const auto& dir : mains_) {
+            const auto on = read_u64(dir / "online", buf_);
+            mains_online = mains_online || (on && *on == 1);
         }
-        battery = BatterySample{static_cast<int>(*cap), charging};
+        double cap_sum = 0, now_sum = 0, full_sum = 0;
+        std::size_t n_cap = 0, n_energy = 0, n_charge = 0;
+        bool charging = false;
+        for (const auto& dir : batteries_) {
+            if (const auto cap = read_u64(dir / "capacity", buf_); cap && *cap <= 100) {
+                cap_sum += static_cast<double>(*cap);
+                ++n_cap;
+            }
+            // Energy (uWh) or charge (uAh): only the ratio matters.
+            auto now = read_u64(dir / "energy_now", buf_);
+            auto full = read_u64(dir / "energy_full", buf_);
+            bool is_energy = true;
+            if (!now || !full) {
+                now = read_u64(dir / "charge_now", buf_);
+                full = read_u64(dir / "charge_full", buf_);
+                is_energy = false;
+            }
+            if (now && full && *full > 0) {
+                now_sum += static_cast<double>(*now);
+                full_sum += static_cast<double>(*full);
+                ++(is_energy ? n_energy : n_charge);
+            }
+            if (!read_file(dir / "status", buf_)) continue;
+            const std::string_view st = trim(buf_);
+            if (st == "Charging") charging = true;
+            else if (st == "Full" || st == "Not charging")
+                charging = charging || (mains_.empty() ? st == "Full" : mains_online);
+        }
+        double percent = 0;
+        if (batteries_.size() == 1 && n_cap == 1) percent = cap_sum;
+        else if ((n_energy == batteries_.size() || n_charge == batteries_.size()) && full_sum > 0) percent = 100.0 * now_sum / full_sum;
+        else if (n_cap > 0) percent = cap_sum / static_cast<double>(n_cap);
+        else return;
+        battery = BatterySample{static_cast<int>(std::clamp(percent + 0.5, 0.0, 100.0)), charging};
     }
 
     fs::path proc_, sys_;
     std::string buf_;  // reused file buffer
     std::string model_;
-    fs::path temp_path_, battery_dir_;
+    fs::path temp_path_;
+    std::vector<fs::path> batteries_, mains_;
     std::vector<fs::path> freq_paths_;
 
     std::vector<procfs::CpuTimes> prev_cpu_;

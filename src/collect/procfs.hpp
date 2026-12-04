@@ -44,7 +44,8 @@ struct MemInfo {
     uint64_t total = 0, available = 0, cached = 0, swap_total = 0, swap_free = 0;
 };
 
-// Values in bytes; cached = Cached + SReclaimable.
+// Values in bytes; cached = Buffers + Cached + SReclaimable (`free`'s buff/cache).
+// Without MemAvailable (old kernels, some containers) available = MemFree + Buffers + Cached.
 MemInfo parse_meminfo(std::string_view text);
 
 struct MountEntry {
@@ -54,8 +55,12 @@ struct MountEntry {
 // /proc/mounts (or /proc/self/mounts); octal escapes (\040 etc.) decoded.
 std::vector<MountEntry> parse_mounts(std::string_view text);
 
-// Real block filesystems only, not under /snap/, one entry per device (shortest mount
-// path wins, ties: first). Order of first appearance is kept.
+// True for a real block filesystem worth listing: known fstype, not under /snap/, not a
+// loop device. Needs no stat call, so callers can apply it before touching the mount.
+bool is_real_mount(const MountEntry& m);
+
+// is_real_mount entries only, one per device (shortest mount path wins, ties: first).
+// Order of first appearance is kept.
 std::vector<MountEntry> real_mounts(const std::vector<MountEntry>& mounts);
 
 struct DiskIo {
@@ -72,8 +77,22 @@ struct NetDev {
 // /proc/net/dev keyed by interface name; byte counters.
 std::map<std::string, NetDev> parse_net_dev(std::string_view text);
 
-// Interface of the first /proc/net/route row with destination 00000000.
+// Interface of the default route in /proc/net/route: destination and mask 0.0.0.0, RTF_UP
+// set, lowest metric (ties: first row).
 std::optional<std::string> default_route_iface(std::string_view proc_net_route);
+
+// Same for /proc/net/ipv6_route: destination ::/0, RTF_UP set, not a reject route
+// (the kernel's unreachable default on lo), lowest metric (ties: first row).
+std::optional<std::string> default_route_iface_v6(std::string_view proc_net_ipv6_route);
+
+// First global-scope address of `iface` in /proc/net/if_inet6, in RFC 5952 text form
+// ("2001:db8::1"). Tentative and deprecated addresses are skipped; a stable address is
+// preferred over a temporary (privacy) one.
+std::optional<std::string> if_inet6_global(std::string_view proc_if_inet6, std::string_view iface);
+
+// Busiest (rx+tx) interface of `devs` that is not virtual: lo, docker*, br-*, veth*, virbr*
+// are never picked; tun*/tap* only when nothing else exists. nullopt when none qualifies.
+std::optional<std::string> pick_fallback_iface(const std::map<std::string, NetDev>& devs);
 
 // /proc/uptime -> whole seconds.
 uint64_t parse_uptime(std::string_view text);

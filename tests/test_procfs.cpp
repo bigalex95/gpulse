@@ -163,9 +163,17 @@ TEST_CASE("procfs: parse_meminfo") {
     auto m = parse_meminfo(kMeminfo);
     CHECK(m.total == 16000000ull * 1024);
     CHECK(m.available == 8000000ull * 1024);
-    CHECK(m.cached == (3000000ull + 500000ull) * 1024);
+    CHECK(m.cached == (100000ull + 3000000ull + 500000ull) * 1024);  // Buffers + Cached + SReclaimable
     CHECK(m.swap_total == 4000000ull * 1024);
     CHECK(m.swap_free == 3000000ull * 1024);
+}
+
+TEST_CASE("procfs: parse_meminfo without MemAvailable") {
+    auto m = parse_meminfo("MemTotal: 1000 kB\nMemFree: 100 kB\nBuffers: 20 kB\nCached: 300 kB\n");
+    CHECK(m.available == (100ull + 20 + 300) * 1024);
+    CHECK(m.cached == (20ull + 300) * 1024);
+    // An explicit MemAvailable of 0 is a value, not an absence.
+    CHECK(parse_meminfo("MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 0 kB\n").available == 0);
 }
 
 TEST_CASE("procfs: parse_mounts decodes escapes") {
@@ -193,6 +201,20 @@ TEST_CASE("procfs: real_mounts filters and dedupes") {
     CHECK(r2[0].mount == "/");
 }
 
+TEST_CASE("procfs: real_mounts skips loop devices and knows more filesystems") {
+    const MountEntry loop{"/dev/loop7", "/mnt/img", "ext4"};
+    CHECK_FALSE(is_real_mount(loop));
+    CHECK_FALSE(is_real_mount({"/dev/sda1", "/snap/x/1", "ext4"}));
+    CHECK_FALSE(is_real_mount({"/dev/sda1", "/mnt/a", "squashfs"}));
+    CHECK_FALSE(is_real_mount({"sshfs", "/mnt/a", "fuse.sshfs"}));
+    CHECK(is_real_mount({"/dev/sda1", "/mnt/a", "ext4"}));
+    for (const char* fs : {"bcachefs", "reiserfs", "udf", "fuseblk"}) CHECK(is_real_mount({"/dev/sdc1", "/mnt/c", fs}));
+
+    auto r = real_mounts({loop, {"/dev/sdc1", "/mnt/c", "udf"}, {"/dev/loop1", "/snap/core/2", "squashfs"}});
+    REQUIRE(r.size() == 1);
+    CHECK(r[0].mount == "/mnt/c");
+}
+
 TEST_CASE("procfs: parse_diskstats") {
     auto d = parse_diskstats(kDiskstats);
     REQUIRE(d.count("nvme0n1p2") == 1);
@@ -214,6 +236,90 @@ TEST_CASE("procfs: parse_net_dev") {
 TEST_CASE("procfs: default_route_iface") {
     CHECK(default_route_iface(kRoute) == std::optional<std::string>("wlp2s0"));
     CHECK_FALSE(default_route_iface("Iface\tDestination\n").has_value());
+}
+
+TEST_CASE("procfs: default_route_iface prefers the lowest metric and ignores down routes") {
+    const std::string head = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n";
+    // eth0 is listed first but has the higher metric.
+    CHECK(default_route_iface(head +
+                              "eth0\t00000000\t0100A8C0\t0003\t0\t0\t700\t00000000\t0\t0\t0\n"
+                              "wlp2s0\t00000000\t0100A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n") ==
+          std::optional<std::string>("wlp2s0"));
+    // Lowest metric but not RTF_UP: skipped.
+    CHECK(default_route_iface(head +
+                              "wlp2s0\t00000000\t0100A8C0\t0002\t0\t0\t100\t00000000\t0\t0\t0\n"
+                              "eth0\t00000000\t0100A8C0\t0003\t0\t0\t700\t00000000\t0\t0\t0\n") ==
+          std::optional<std::string>("eth0"));
+    // Equal metrics: the first row wins. A non-zero mask is not a default route.
+    CHECK(default_route_iface(head +
+                              "tun0\t00000000\t0100A8C0\t0003\t0\t0\t50\t80000000\t0\t0\t0\n"
+                              "a0\t00000000\t0100A8C0\t0003\t0\t0\t10\t00000000\t0\t0\t0\n"
+                              "b0\t00000000\t0100A8C0\t0003\t0\t0\t10\t00000000\t0\t0\t0\n") ==
+          std::optional<std::string>("a0"));
+}
+
+TEST_CASE("procfs: default_route_iface_v6") {
+    const std::string zero(32, '0');
+    const std::string kLo = zero + " 00 " + zero + " 00 " + zero + " ffffffff 00000001 00000000 00200200 lo\n";
+    const std::string kLink = "fe800000000000000000000000000000 40 " + zero + " 00 " + zero +
+                              " 00000100 00000001 00000000 00000001 wlp5s0\n";
+    const std::string kDef = zero + " 00 " + zero + " 00 fe80000000000000a00027fffe000001 00000400 00000001 " +
+                             "00000000 00000003 wlp5s0\n";
+    const std::string kDefEth = zero + " 00 " + zero + " 00 fe80000000000000a00027fffe000002 00000064 00000001 " +
+                                "00000000 00000003 eth0\n";
+    CHECK(default_route_iface_v6(kLo + kLink + kDef) == std::optional<std::string>("wlp5s0"));
+    CHECK(default_route_iface_v6(kLo + kDef + kDefEth) == std::optional<std::string>("eth0"));  // metric 0x64 < 0x400
+    CHECK_FALSE(default_route_iface_v6(kLo + kLink).has_value());  // reject route on lo, no gateway route
+    CHECK_FALSE(default_route_iface_v6("garbage\n").has_value());
+}
+
+TEST_CASE("procfs: if_inet6_global") {
+    const std::string kText =
+        "fe80000000000000a00027fffe000001 02 40 20 80 wlp5s0\n"                  // link-local
+        "20010db8000000000000000000000001 02 40 00 01 wlp5s0\n"                  // temporary
+        "20010db8000000000000000000000002 02 40 00 80 wlp5s0\n"                  // stable
+        "20010db8000000000000000000000003 02 40 00 c0 wlp5s0\n"                  // tentative
+        "20010db8000000000000000000000009 03 40 00 80 eth0\n"
+        "00000000000000000000000000000001 01 80 10 80 lo\n";
+    CHECK(if_inet6_global(kText, "wlp5s0") == std::optional<std::string>("2001:db8::2"));
+    CHECK(if_inet6_global(kText, "eth0") == std::optional<std::string>("2001:db8::9"));
+    CHECK_FALSE(if_inet6_global(kText, "lo").has_value());
+    CHECK_FALSE(if_inet6_global(kText, "nope").has_value());
+    // Only a temporary address left: used.
+    CHECK(if_inet6_global("20010db8000000000000000000000001 02 40 00 01 x0\n", "x0") ==
+          std::optional<std::string>("2001:db8::1"));
+    // RFC 5952 compression: longest zero run, first on a tie, single zero group not compressed.
+    CHECK(if_inet6_global("20010db8000000000001000000000001 02 40 00 80 x0\n", "x0") ==
+          std::optional<std::string>("2001:db8::1:0:0:1"));
+    CHECK(if_inet6_global("20010db8000100000001000100010001 02 40 00 80 x0\n", "x0") ==
+          std::optional<std::string>("2001:db8:1:0:1:1:1:1"));
+    CHECK(if_inet6_global("2a010000000000000000000000000000 02 40 00 80 x0\n", "x0") ==
+          std::optional<std::string>("2a01::"));
+    // DAD failed (0x08) is skipped.
+    CHECK_FALSE(if_inet6_global("20010db8000000000000000000000001 02 40 00 88 x0\n", "x0").has_value());
+    // Non-ULA global beats ULA (fc00::/7), even a temporary one over a stable ULA.
+    CHECK(if_inet6_global("fd000000000000000000000000000001 02 40 00 80 x0\n"
+                          "20010db8000000000000000000000001 02 40 00 01 x0\n",
+                          "x0") == std::optional<std::string>("2001:db8::1"));
+    CHECK(if_inet6_global("fd000000000000000000000000000001 02 40 00 01 x0\n"
+                          "fc000000000000000000000000000002 02 40 00 80 x0\n",
+                          "x0") == std::optional<std::string>("fc00::2"));  // ULA only: stable first
+    CHECK(if_inet6_global("fd000000000000000000000000000001 02 40 00 01 x0\n", "x0") ==
+          std::optional<std::string>("fd00::1"));
+    CHECK_FALSE(if_inet6_global("zz010db8000000000000000000000001 02 40 00 80 x0\n", "x0").has_value());
+}
+
+TEST_CASE("procfs: pick_fallback_iface skips virtual interfaces") {
+    std::map<std::string, NetDev> devs{{"lo", {900, 900}},        {"docker0", {500, 500}}, {"br-1a2b3c", {400, 400}},
+                                       {"veth1234", {300, 300}},  {"virbr0", {200, 200}},  {"tun0", {100, 100}},
+                                       {"wlp5s0", {10, 10}},      {"eth0", {5, 5}}};
+    CHECK(pick_fallback_iface(devs) == std::optional<std::string>("wlp5s0"));  // busiest real one
+    devs.erase("wlp5s0");
+    devs.erase("eth0");
+    CHECK(pick_fallback_iface(devs) == std::optional<std::string>("tun0"));  // tunnel only when nothing else
+    devs.erase("tun0");
+    CHECK_FALSE(pick_fallback_iface(devs).has_value());
+    CHECK_FALSE(pick_fallback_iface({}).has_value());
 }
 
 TEST_CASE("procfs: parse_uptime") {

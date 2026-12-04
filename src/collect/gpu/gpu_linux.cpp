@@ -26,6 +26,10 @@ namespace fs = std::filesystem;
 
 constexpr uint64_t kProcMinVram = 32ull * 1024 * 1024;
 constexpr double kProcMinUtil = 0.001;
+// A card that wakes after a suspend is probed at once only when its last probe is at least
+// this old; otherwise the normal 30 s schedule applies, so a GPU woken often by something
+// else is not kept awake by our probes.
+constexpr double kWakeProbeGap = 5.0;
 constexpr const char* kPciIdsPaths[] = {"/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids"};
 
 using procfs::read_file;
@@ -51,18 +55,64 @@ const char* vendor_label(GpuVendor v) {
 }
 
 struct Card {
-    fs::path dev;          // .../class/drm/cardN/device
+    fs::path dev;          // .../class/drm/cardN/device, or .../bus/pci/devices/<id> (no DRM node)
     std::string bus_id;    // normalized "dddd:bb:dd.f"; empty when uevent lacks it
     GpuVendor vendor = GpuVendor::Other;
     std::string name;
     bool name_from_nvml = false;
     bool integrated = false;
-    fs::path hwmon;        // first device/hwmon/hwmon* (AMD); empty when none
+    bool was_asleep = false;  // last tick saw it runtime-suspended
+    fs::path hwmon;        // first device/hwmon/hwmon*; empty when none
     std::optional<double> last_active, last_probe;  // linux_dgpu_poll state (discrete only)
+    std::optional<GpuSample> held;  // last polled metrics, reported between probes
 };
 
-// PCI GPUs under sys_root/class/drm in card-number order, duplicates (same bus id)
-// dropped, then stably reordered: discrete first.
+// One enumeration candidate: the PCI device directory and, when known up front, its bus id.
+struct Candidate {
+    fs::path dev;
+    std::string bus_id;
+};
+
+// True for a canonical "dddd:bb:dd.f" PCI bus id (lowercase hex), e.g. "0000:00:02.0".
+bool is_pci_bus_id(std::string_view s) {
+    if (s.size() != 12) return false;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (i == 4 || i == 7) {
+            if (c != ':') return false;
+        } else if (i == 10) {
+            if (c != '.') return false;
+        } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Nearest component of the resolved device path, from the leaf up, that is a PCI bus id:
+// for a virtio-gpu in a VM ".../0000:00:02.0/virtio0" it is the parent. Empty when none.
+std::string pci_bus_id_from_path(const fs::path& dev) {
+    std::error_code ec;
+    const fs::path canon = fs::canonical(dev, ec);
+    if (ec) return {};
+    for (auto it = canon.end(); it != canon.begin();) {
+        --it;
+        const std::string name = normalize_pci_bus_id(it->string());
+        if (is_pci_bus_id(name)) return name;
+    }
+    return {};
+}
+
+// PCI display-class device (class code 0x03xxxx), e.g. 0x030000 VGA, 0x030200 3D, 0x038000 other.
+bool is_display_class(const fs::path& dev, std::string& buf) {
+    const auto cls = read_u64(dev / "class", buf, 16);
+    return cls && ((*cls >> 16) & 0xFF) == 0x03;
+}
+
+// PCI GPUs: the DRM cards under sys_root/class/drm in card-number order, then display-class
+// devices under sys_root/bus/pci/devices without a DRM node (the driver, e.g. nvidia-drm,
+// is not loaded, and bound to a real driver, not vfio-pci/pci-stub) in bus-id order. Duplicates (same bus id) dropped, then stably reordered:
+// discrete first.
 std::vector<Card> enumerate_cards(const fs::path& sys_root) {
     std::vector<std::pair<long, fs::path>> dirs;
     std::error_code ec;
@@ -73,18 +123,37 @@ std::vector<Card> enumerate_cards(const fs::path& sys_root) {
     }
     std::sort(dirs.begin(), dirs.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
 
-    std::vector<Card> out;
+    std::vector<Candidate> cands;
+    for (const auto& d : dirs) cands.push_back({d.second / "device", {}});
+    const std::size_t n_drm = cands.size();
+
+    std::vector<fs::path> pci;
+    ec.clear();
+    fs::directory_iterator pit(sys_root / "bus" / "pci" / "devices", ec);
+    for (; !ec && pit != end; pit.increment(ec)) pci.push_back(pit->path());
+    std::sort(pci.begin(), pci.end());
     std::string buf;
+    for (const auto& dir : pci) {
+        if (!is_display_class(dir, buf)) continue;
+        ec.clear();
+        const std::string drv = fs::read_symlink(dir / "driver", ec).filename().string();
+        if (ec || drv.empty() || drv == "vfio-pci" || drv == "pci-stub") continue;
+        cands.push_back({dir, normalize_pci_bus_id(dir.filename().string())});
+    }
+
+    std::vector<Card> out;
     std::string pci_ids;
     bool pci_ids_read = false;
-    for (const auto& [num, dir] : dirs) {
+    for (std::size_t ci = 0; ci < cands.size(); ++ci) {
         Card c;
-        c.dev = dir / "device";
+        c.dev = cands[ci].dev;
+        c.bus_id = cands[ci].bus_id;
+        const bool from_pci = ci >= n_drm;
         const auto vid = read_u64(c.dev / "vendor", buf, 16);
         if (!vid || *vid > 0xFFFF) continue;  // not a PCI device (simpledrm, vgem, ...)
         const auto did = read_u64(c.dev / "device", buf, 16).value_or(0) & 0xFFFF;
         c.vendor = vendor_from_pci(static_cast<uint16_t>(*vid));
-        if (read_file(c.dev / "uevent", buf)) {
+        if (!from_pci && read_file(c.dev / "uevent", buf)) {
             std::string_view rest = buf;
             while (!rest.empty()) {
                 const auto nl = rest.find('\n');
@@ -95,6 +164,8 @@ std::vector<Card> enumerate_cards(const fs::path& sys_root) {
                 rest.remove_prefix(nl + 1);
             }
         }
+        if (c.bus_id.empty())  // no PCI_SLOT_NAME: nearest PCI bus id in the resolved device path
+            c.bus_id = pci_bus_id_from_path(c.dev);
         if (!c.bus_id.empty() &&
             std::any_of(out.begin(), out.end(), [&](const Card& x) { return x.bus_id == c.bus_id; }))
             continue;
@@ -128,13 +199,13 @@ std::vector<Card> enumerate_cards(const fs::path& sys_root) {
                 os_integrated = !fs::exists(c.dev / "mem_info_vram_vendor", ec);
                 ec.clear();
             }
-            std::vector<fs::path> hw;
-            fs::directory_iterator h(c.dev / "hwmon", ec), hend;
-            for (; !ec && h != hend; h.increment(ec)) hw.push_back(h->path());
-            ec.clear();
-            std::sort(hw.begin(), hw.end());
-            if (!hw.empty()) c.hwmon = hw.front();
         }
+        std::vector<fs::path> hw;
+        fs::directory_iterator h(c.dev / "hwmon", ec), hend;
+        for (; !ec && h != hend; h.increment(ec)) hw.push_back(h->path());
+        ec.clear();
+        std::sort(hw.begin(), hw.end());
+        if (!hw.empty()) c.hwmon = hw.front();
         c.integrated = resolve_integrated(os_integrated, c.vendor, vram_total);
         out.push_back(std::move(c));
     }
@@ -172,24 +243,43 @@ public:
                 GpuSample g;
                 g.vendor = c.vendor;
                 g.integrated = c.integrated;
-                if (c.vendor == GpuVendor::Nvidia || c.vendor == GpuVendor::Amd) {
-                    // Runtime-suspended card: querying it (NVML or amdgpu sysfs metrics)
-                    // would wake it. An awake idle dGPU that can autosuspend
-                    // (power/control "auto") is only probed every 30 s so its timer can
-                    // expire (linux_dgpu_poll); integrated GPUs and cards with runtime PM
-                    // off are polled every tick. Not polled -> name only.
-                    std::string status, control;
-                    read_file(c.dev / "power" / "runtime_status", status);
-                    if (!c.integrated) read_file(c.dev / "power" / "control", control);
-                    const bool poll = c.integrated
-                                          ? linux_nvml_allowed(status)
-                                          : linux_dgpu_poll(status, control, now, c.last_active, c.last_probe);
-                    if (poll) {
-                        const bool nv = c.vendor == GpuVendor::Nvidia;
-                        nvml_used = nvml_used || nv;
-                        const bool active = nv ? sample_nvidia(c, g, include_procs, i, snap) : sample_amd(c, g);
-                        if (active) c.last_active = now;
+                // Runtime-suspended card: querying it (NVML or amdgpu sysfs metrics) would
+                // wake it, so nothing is read and the sample is marked asleep. An awake idle
+                // dGPU that can autosuspend (power/control "auto") is only probed every 30 s
+                // so its timer can expire (linux_dgpu_poll); integrated GPUs and cards with
+                // runtime PM off are polled every tick. Between probes the last polled
+                // metrics are reported again.
+                std::string status, control;
+                read_file(c.dev / "power" / "runtime_status", status);
+                if (c.was_asleep && linux_nvml_allowed(status)) {
+                    // First awake tick: probe now only if the last probe is old enough.
+                    c.was_asleep = false;
+                    if (!c.last_probe || now - *c.last_probe >= kWakeProbeGap) c.last_probe.reset();
+                }
+                if (!c.integrated) read_file(c.dev / "power" / "control", control);
+                const bool allowed = linux_nvml_allowed(status);
+                const bool poll = c.integrated ? allowed
+                                               : linux_dgpu_poll(status, control, now, c.last_active, c.last_probe);
+                if (!allowed) {
+                    c.held.reset();
+                    c.was_asleep = true;
+                    g.asleep = true;
+                } else if (poll) {
+                    bool active = false;
+                    if (c.vendor == GpuVendor::Nvidia) {
+                        nvml_used = true;
+                        // Not served by NVML (nouveau, library missing): hwmon like any other card.
+                        const auto nv = sample_nvidia(c, g, include_procs, i, snap);
+                        active = nv ? *nv : sample_hwmon(c, g);
+                    } else if (c.vendor == GpuVendor::Amd) {
+                        active = sample_amd(c, g);
+                    } else {
+                        sample_hwmon(c, g);
                     }
+                    if (active) c.last_active = now;
+                    c.held = g;
+                } else if (c.held) {
+                    g = *c.held;
                 }
                 g.name = c.name;
                 snap.gpus.push_back(std::move(g));
@@ -204,17 +294,18 @@ public:
     }
 
 private:
-    // Fills NVML metrics (and processes on include_procs ticks). True when the card
-    // is active: util >= kNvmlActiveUtil or a process holds VRAM on it.
-    bool sample_nvidia(Card& c, GpuSample& g, bool include_procs, std::size_t index, Snapshot& snap) {
+    // Fills NVML metrics (and processes on include_procs ticks). nullopt when NVML does
+    // not serve the card; else whether it is active: util >= kNvmlActiveUtil or a
+    // process holds VRAM on it.
+    std::optional<bool> sample_nvidia(Card& c, GpuSample& g, bool include_procs, std::size_t index, Snapshot& snap) {
         if (!nvml_ && !nvml_absent_) {
             if (load_) nvml_ = load_();
             nvml_absent_ = !nvml_;  // library missing/failing: never retried
         }
-        if (!nvml_ || c.bus_id.empty()) return false;
+        if (!nvml_ || c.bus_id.empty()) return std::nullopt;
         // By PCI bus id: NVML initialises only this GPU, never a suspended sibling.
         const auto d = nvml_->device_by_pci(c.bus_id);
-        if (!d) return false;
+        if (!d) return std::nullopt;
         if (!d->name.empty() && !c.name_from_nvml) {
             c.name = d->name;
             c.name_from_nvml = true;
@@ -257,12 +348,18 @@ private:
         if (used) g.vram_used = *used;
         if (c.integrated)
             if (auto gtt = read_u64(c.dev / "mem_info_gtt_used", buf_)) g.shared_used = *gtt;
-        if (c.hwmon.empty()) return active;
+        sample_hwmon(c, g);
+        return active;
+    }
+
+    // hwmon temperature and power (any vendor). Never active: it has no utilisation.
+    bool sample_hwmon(const Card& c, GpuSample& g) {
+        if (c.hwmon.empty()) return false;
         if (auto mc = read_u64(c.hwmon / "temp1_input", buf_)) g.temp_c = static_cast<double>(*mc) / 1000.0;
         auto uw = read_u64(c.hwmon / "power1_average", buf_);
         if (!uw) uw = read_u64(c.hwmon / "power1_input", buf_);
         if (uw) g.power_w = static_cast<double>(*uw) / 1e6;
-        return active;
+        return false;
     }
 
     NvmlLoader load_;

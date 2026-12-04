@@ -70,6 +70,7 @@ struct GaugeRow {
 };
 
 std::string bottom_label(const GpuSample& g) {
+    if (g.asleep) return "asleep";
     std::string out;
     if (g.pstate) out = "P" + std::to_string(*g.pstate);
     std::string clk;
@@ -90,6 +91,11 @@ void secondary_line(DrawCtx& c, int x, int ry, int w, std::size_t idx) {
     const Theme& t = c.th;
     const GpuSample& g = c.snap.gpus[idx];
     const std::string lab = secondary_label(g, idx);
+    if (g.asleep) {
+        c.p.put(x, ry, lab, t.fg);
+        c.p.put(x + pu::width(lab), ry, "asleep", t.dim);
+        return;
+    }
     const std::string val = g.util ? fmt_pct(*g.util) : "";
     std::string shared;
     if (g.shared_used) shared = "  shared " + fmt_gib(static_cast<double>(*g.shared_used));
@@ -138,14 +144,17 @@ void draw_gpu(DrawCtx& c, Rect r) {
         gauges.push_back({"PWR", *g.power_w / scale, &t.pwr, pu::fixed(*g.power_w, 1) + " W"});
     }
 
+    if (g.asleep) gauges.clear();
     const int n = static_cast<int>(gauges.size());
     const bool two = w >= 54;
-    const int gw = two ? (w - 3) / 2 : w, rows = two ? (n + 1) / 2 : n;
+    const int gw = two ? (w - 3) / 2 : w;
+    const int rows = g.asleep ? 1 : (two ? (n + 1) / 2 : n);  // asleep: one row for the notice
     for (int i = 0; i < n; ++i) {
         const int col = two ? i % 2 : 0, row = two ? i / 2 : i;
         const GaugeRow& q = gauges[static_cast<std::size_t>(i)];
         if (row < h) draw_gauge(c.p, x + col * (gw + 3), y + row, gw, q.label, q.v, *q.g, q.value, t);
     }
+    if (g.asleep) c.p.put(x, y, utf8_truncate("asleep · power saving", static_cast<std::size_t>(w)), t.dim);
 
     const int ns = static_cast<int>(order.size()) - 1;
     const int ig_rows = ns == 0 ? 0 : (h >= rows + 6 + ns ? ns + 1 : (h >= rows + 2 + ns ? ns : 0));

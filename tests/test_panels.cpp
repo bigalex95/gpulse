@@ -231,11 +231,55 @@ TEST_CASE("panels: auto gpu prefers the discrete GPU") {
     CHECK(row_of(p, "iGPU ■") > title);
 }
 
+TEST_CASE("panels: asleep primary GPU shows a dim notice and the asleep label") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 5);
+    auto& g = snap.gpus[0];
+    REQUIRE(!g.integrated);
+    g = {};  // asleep, no metrics
+    g.name = "GeForce RTX 3060";
+    g.vendor = gp::GpuVendor::Nvidia;
+    g.asleep = true;
+    const gp::Painter p = render(170, 45, snap, hist);
+    const int title = row_of(p, "┤²gpu├");
+    REQUIRE(title >= 0);
+    const int notice = row_of(p, "asleep · power saving");
+    REQUIRE(notice > title);
+    int x = 0;
+    while (x < p.cols() && p.at(x, notice).glyph != "a") ++x;
+    REQUIRE(x < p.cols());
+    CHECK(p.at(x, notice).fg == aurora().dim);
+    CHECK(row_of(p, "PWR") < 0);  // no gauges
+    int label_rows = 0;  // the bottom label, besides the notice
+    for (int y = 0; y < p.rows(); ++y) {
+        const std::string row = p.row_text(y);
+        if (row.find("asleep") != std::string::npos && row.find("power saving") == std::string::npos) ++label_rows;
+    }
+    CHECK(label_rows == 1);
+}
+
+TEST_CASE("panels: asleep secondary GPU shows its label then dim asleep") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 5);
+    REQUIRE(snap.gpus.size() >= 2);
+    REQUIRE(snap.gpus[1].integrated);
+    const std::string name = snap.gpus[1].name;
+    snap.gpus[1] = {};
+    snap.gpus[1].name = name;
+    snap.gpus[1].integrated = true;
+    snap.gpus[1].asleep = true;
+    const gp::Painter p = render(170, 45, snap, hist);
+    const int row = row_of(p, "iGPU asleep");
+    CHECK(row >= 0);
+}
+
 TEST_CASE("panels: disk with unknown size is hidden") {
     gp::DemoCollector demo(1);
     gp::History hist;
     gp::Snapshot snap = feed(demo, hist, 5);
-    snap.disks.push_back({"E:", 0, 0, std::nullopt, std::nullopt});
+    snap.disks.push_back({"E:", 0, 0, std::nullopt, std::nullopt, std::nullopt});
     const std::string text = render(170, 45, snap, hist).text();
     CHECK(text.find("E:") == std::string::npos);
     CHECK(text.find("0/0G") == std::string::npos);
@@ -450,6 +494,22 @@ int glyph_col(const gp::Painter& p, int y, const std::string& g, int from) {
     return -1;
 }
 }  // namespace
+
+TEST_CASE("panels: disk meter and percent use used_frac when present") {
+    gp::DemoCollector demo(1);
+    gp::History hist;
+    gp::Snapshot snap = feed(demo, hist, 5);
+    gp::DiskSample d = disk("/", 50, 100);
+    snap.disks = {d};
+    gp::Painter p = render(120, 32, snap, hist);
+    CHECK(row_of(p, "50% 50/100G") >= 0);  // used / total
+
+    d.used_frac = 0.526;  // df: root-reserved blocks excluded
+    snap.disks = {d};
+    p = render(120, 32, snap, hist);
+    CHECK(row_of(p, "53% 50/100G") >= 0);
+    CHECK(row_of(p, "50% 50/100G") < 0);
+}
 
 TEST_CASE("panels: disk read/write sub-row aligns with the label column") {
     gp::DemoCollector demo(1);
