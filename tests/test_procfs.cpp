@@ -364,3 +364,75 @@ TEST_CASE("procfs: trim, read_file and read_u64") {
     std::error_code ec;
     fs::remove_all(dir, ec);
 }
+
+TEST_CASE("parse_drm_fdinfo: amdgpu") {
+    const auto d = parse_drm_fdinfo(
+        "pos:\t0\nflags:\t02100002\nmnt_id:\t26\nino:\t1015\n"
+        "drm-driver:\tamdgpu\n"
+        "drm-client-id:\t48\n"
+        "drm-pdev:\t0000:06:00.0\n"
+        "drm-memory-vram:\t95940 KiB\n"
+        "drm-memory-gtt: \t18432 KiB\n"
+        "drm-memory-cpu: \t0 KiB\n"
+        "amd-evicted-vram:\t0 KiB\n"
+        "drm-shared-vram:\t81484 KiB\n"
+        "drm-engine-gfx:\t59030709070 ns\n"
+        "drm-engine-compute:\t0 ns\n");
+    REQUIRE(d.has_value());
+    CHECK(d->pdev == "0000:06:00.0");
+    CHECK(d->client_id == 48);
+    CHECK(d->memory == (95940ull + 18432ull) * 1024);
+    CHECK(d->engine_ns.size() == 2);
+    CHECK(d->engine_ns.at("gfx") == 59030709070ull);
+    CHECK(d->engine_ns.at("compute") == 0);
+    CHECK(d->engine_capacity.empty());
+}
+
+TEST_CASE("parse_drm_fdinfo: i915 engine capacity, uppercase pdev") {
+    const auto d = parse_drm_fdinfo(
+        "drm-driver: i915\ndrm-pdev: 0000:00:02.0\ndrm-client-id: 7\n"
+        "drm-engine-render: 1000 ns\ndrm-engine-video: 2000 ns\ndrm-engine-capacity-video: 2\n"
+        "drm-total-system: 4 MiB\ndrm-resident-system: 1 MiB\ndrm-purgeable-system: 9 MiB\n"
+        "drm-total-stolen-system: 2 MiB\n");
+    REQUIRE(d.has_value());
+    CHECK(d->engine_ns.at("render") == 1000);
+    CHECK(d->engine_ns.at("video") == 2000);
+    CHECK(d->engine_capacity.at("video") == 2);
+    CHECK(d->engine_capacity.count("render") == 0);
+    CHECK(d->memory == (1ull + 2ull) * 1024 * 1024);  // resident wins over total; stolen-system region
+    CHECK(parse_drm_fdinfo("drm-pdev: 0000:0A:00.0\ndrm-client-id: 1\n")->pdev == "0000:0a:00.0");
+}
+
+TEST_CASE("parse_drm_fdinfo: xe cycles, units, region precedence") {
+    const auto d = parse_drm_fdinfo(
+        "drm-driver: xe\ndrm-client-id: 3\ndrm-pdev: 0000:03:00.0\n"
+        "drm-cycles-rcs: 500\ndrm-total-cycles-rcs: 1000\ndrm-cycles-ccs: 10\n"
+        "drm-total-vram0: 2 GiB\ndrm-resident-vram0: 1 GiB\n"
+        "drm-memory-gtt: 4096\n"
+        "drm-total-cpu: 7 GiB\n"
+        "drm-active-vram0: 5 GiB\n");
+    REQUIRE(d.has_value());
+    CHECK(d->cycles.at("rcs") == 500);
+    CHECK(d->total_cycles.at("rcs") == 1000);
+    CHECK(d->cycles.at("ccs") == 10);
+    CHECK(d->total_cycles.count("ccs") == 0);
+    CHECK(d->engine_ns.empty());
+    CHECK(d->memory == (1ull << 30) + 4096);
+}
+
+TEST_CASE("parse_drm_fdinfo: required keys and garbage") {
+    CHECK(!parse_drm_fdinfo("").has_value());
+    CHECK(!parse_drm_fdinfo("drm-pdev: 0000:03:00.0\n").has_value());
+    CHECK(!parse_drm_fdinfo("drm-client-id: 3\n").has_value());
+    CHECK(!parse_drm_fdinfo("drm-pdev: 0000:03:00.0\ndrm-client-id: abc\n").has_value());
+    CHECK(!parse_drm_fdinfo("pos: 0\nflags: 02\nnot a drm file\n").has_value());
+    const auto d = parse_drm_fdinfo(
+        "garbage\r\n: x\ndrm-\ndrm-engine-: 5 ns\ndrm-engine-gfx: nope\ndrm-memory-vram: 12 furlongs\n"
+        "drm-memory-gtt: -3 KiB\ndrm-engine-gfx2: 9 ns\ndrm-pdev: 0000:03:00.0\r\ndrm-client-id: 9\r\n");
+    REQUIRE(d.has_value());
+    CHECK(d->client_id == 9);
+    CHECK(d->pdev == "0000:03:00.0");
+    CHECK(d->memory == 0);
+    CHECK(d->engine_ns.size() == 1);
+    CHECK(d->engine_ns.at("gfx2") == 9);
+}

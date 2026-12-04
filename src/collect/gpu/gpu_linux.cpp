@@ -1,12 +1,16 @@
 #if defined(__linux__)
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <map>
+#include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -42,6 +46,29 @@ long card_number(std::string_view name) {
     for (char c : name.substr(4))
         if (c < '0' || c > '9') return -1;
     return std::strtol(std::string(name.substr(4)).c_str(), nullptr, 10);
+}
+
+// "renderD128" -> true; connectors and anything else -> false.
+bool is_render_node(std::string_view name) {
+    if (name.substr(0, 7) != "renderD" || name.size() == 7) return false;
+    for (char c : name.substr(7))
+        if (c < '0' || c > '9') return false;
+    return true;
+}
+
+// Normalized PCI_SLOT_NAME of a uevent file's text; empty when absent.
+std::string slot_from_uevent(std::string_view text) {
+    constexpr std::string_view kSlot = "PCI_SLOT_NAME=";
+    std::string_view rest = text;
+    std::string slot;
+    while (!rest.empty()) {
+        const auto nl = rest.find('\n');
+        const std::string_view line = rest.substr(0, nl);
+        if (line.substr(0, kSlot.size()) == kSlot) slot = normalize_pci_bus_id(line.substr(kSlot.size()));
+        if (nl == std::string_view::npos) break;
+        rest.remove_prefix(nl + 1);
+    }
+    return slot;
 }
 
 const char* vendor_label(GpuVendor v) {
@@ -153,17 +180,7 @@ std::vector<Card> enumerate_cards(const fs::path& sys_root) {
         if (!vid || *vid > 0xFFFF) continue;  // not a PCI device (simpledrm, vgem, ...)
         const auto did = read_u64(c.dev / "device", buf, 16).value_or(0) & 0xFFFF;
         c.vendor = vendor_from_pci(static_cast<uint16_t>(*vid));
-        if (!from_pci && read_file(c.dev / "uevent", buf)) {
-            std::string_view rest = buf;
-            while (!rest.empty()) {
-                const auto nl = rest.find('\n');
-                const std::string_view line = rest.substr(0, nl);
-                constexpr std::string_view kSlot = "PCI_SLOT_NAME=";
-                if (line.substr(0, kSlot.size()) == kSlot) c.bus_id = normalize_pci_bus_id(line.substr(kSlot.size()));
-                if (nl == std::string_view::npos) break;
-                rest.remove_prefix(nl + 1);
-            }
-        }
+        if (!from_pci && read_file(c.dev / "uevent", buf)) c.bus_id = slot_from_uevent(buf);
         if (c.bus_id.empty())  // no PCI_SLOT_NAME: nearest PCI bus id in the resolved device path
             c.bus_id = pci_bus_id_from_path(c.dev);
         if (!c.bus_id.empty() &&
@@ -215,8 +232,8 @@ std::vector<Card> enumerate_cards(const fs::path& sys_root) {
 
 class LinuxGpuCollector final : public GpuCollector {
 public:
-    LinuxGpuCollector(fs::path sys_root, NvmlLoader load, std::function<double()> now)
-        : load_(std::move(load)), now_(std::move(now)) {
+    LinuxGpuCollector(fs::path sys_root, NvmlLoader load, std::function<double()> now, fs::path proc_root)
+        : load_(std::move(load)), now_(std::move(now)), proc_root_(std::move(proc_root)) {
         if (!now_) {
             const auto t0 = std::chrono::steady_clock::now();
             now_ = [t0] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
@@ -225,6 +242,11 @@ public:
             cards_ = enumerate_cards(sys_root);
         } catch (...) {
             cards_.clear();  // out of memory at start-up: no GPUs listed
+        }
+        try {
+            map_drm_nodes(sys_root);
+        } catch (...) {
+            nodes_.clear();
         }
     }
 
@@ -284,6 +306,7 @@ public:
                 g.name = c.name;
                 snap.gpus.push_back(std::move(g));
             }
+            if (include_procs) sample_fdinfo_procs(snap, now);
         } catch (...) {
             // Allocation failure: keep whatever was filled; never let it escape.
         }
@@ -335,6 +358,183 @@ private:
         return active;
     }
 
+    // DRM node name ("card0", "renderD128") -> index in cards_, by PCI bus id.
+    void map_drm_nodes(const fs::path& sys_root) {
+        std::error_code ec;
+        fs::directory_iterator it(sys_root / "class" / "drm", ec), end;
+        for (; !ec && it != end; it.increment(ec)) {
+            const std::string name = it->path().filename().string();
+            if (card_number(name) < 0 && !is_render_node(name)) continue;
+            const fs::path dev = it->path() / "device";
+            std::string bus;
+            if (read_file(dev / "uevent", buf_)) bus = slot_from_uevent(buf_);
+            if (bus.empty()) bus = pci_bus_id_from_path(dev);
+            if (bus.empty()) continue;
+            for (std::size_t i = 0; i < cards_.size(); ++i)
+                if (cards_[i].bus_id == bus) {
+                    nodes_[name] = i;
+                    break;
+                }
+        }
+    }
+
+    // Counters of one DRM client at its last reading.
+    struct ClientPrev {
+        double t = 0;
+        std::map<std::string, uint64_t> engine_ns, cycles, total_cycles;
+    };
+    using ClientKey = std::pair<std::string, uint64_t>;  // (pdev, client id)
+
+    // Engine name of fdinfo -> process engine label.
+    static std::string engine_label(const std::string& name) {
+        std::string e = name;
+        for (char& c : e)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        const auto has = [&](std::string_view p) { return e.compare(0, p.size(), p) == 0; };
+        if (has("gfx") || has("render") || has("rcs")) return "3D";
+        if (has("compute") || has("ccs")) return "Compute";
+        if (has("copy") || has("bcs") || has("dma") || has("sdma")) return "Copy";
+        if (has("video-enhance") || has("vecs")) return "VideoEnhance";
+        if (has("enc")) return "Encode";
+        if (has("dec") || has("vcs") || has("video") || has("vcn") || has("jpeg")) return "Video";
+        return name;
+    }
+
+    // Per-engine utilisation [0, 1] of one client since its previous reading. Engines of the
+    // reading are always listed (0 without a usable previous value).
+    static std::map<std::string, double> client_util(const procfs::DrmFdinfo& d, const ClientPrev* prev,
+                                                     double now) {
+        std::map<std::string, double> out;
+        const double dt = prev ? now - prev->t : 0.0;
+        const auto delta = [](const std::map<std::string, uint64_t>& p, const std::string& k, uint64_t cur)
+            -> std::optional<double> {
+            const auto it = p.find(k);
+            if (it == p.end() || cur < it->second) return std::nullopt;
+            return static_cast<double>(cur - it->second);
+        };
+        for (const auto& [e, ns] : d.engine_ns) {
+            double u = 0;
+            if (prev && dt > 0)
+                if (const auto dn = delta(prev->engine_ns, e, ns)) {
+                    const auto cap = d.engine_capacity.find(e);
+                    const double k = cap != d.engine_capacity.end() && cap->second > 0 ? cap->second : 1.0;
+                    u = *dn / (dt * 1e9 * k);
+                }
+            out[e] = std::clamp(u, 0.0, 1.0);
+        }
+        for (const auto& [e, cy] : d.cycles) {
+            const auto tot = d.total_cycles.find(e);
+            double u = 0;
+            if (prev && tot != d.total_cycles.end())
+                if (const auto dc = delta(prev->cycles, e, cy))
+                    if (const auto dtot = delta(prev->total_cycles, e, tot->second); dtot && *dtot > 0)
+                        u = *dc / *dtot;
+            double& slot = out[e];
+            slot = std::max(slot, std::clamp(u, 0.0, 1.0));
+        }
+        return out;
+    }
+
+    // AMD/Intel processes from DRM client stats in proc_root/<pid>/fdinfo/<fd>. Skips cards
+    // that are asleep this tick (their client stats are never read) and NVIDIA (NVML only).
+    // Every error just skips the entry.
+    void sample_fdinfo_procs(Snapshot& snap, double now) {
+        std::vector<char> eligible(cards_.size(), 0);
+        bool any = false;
+        for (std::size_t i = 0; i < cards_.size() && i < snap.gpus.size(); ++i)
+            if (cards_[i].vendor != GpuVendor::Nvidia && !snap.gpus[i].asleep && !cards_[i].bus_id.empty())
+                eligible[i] = any = 1;
+        if (!any) return;
+        try {
+            std::error_code ec;
+            std::vector<std::pair<uint32_t, fs::path>> pids;
+            fs::directory_iterator it(proc_root_, ec), end;
+            for (; !ec && it != end; it.increment(ec)) {
+                const std::string name = it->path().filename().string();
+                uint32_t pid = 0;
+                const auto r = std::from_chars(name.data(), name.data() + name.size(), pid);
+                if (name.empty() || r.ec != std::errc{} || r.ptr != name.data() + name.size()) continue;
+                pids.emplace_back(pid, it->path());
+            }
+            std::sort(pids.begin(), pids.end());
+
+            struct Agg {
+                std::map<std::string, double> util;
+                uint64_t memory = 0;
+            };
+            std::map<std::pair<uint32_t, std::size_t>, Agg> aggs;
+            std::set<ClientKey> seen;
+            std::map<ClientKey, ClientPrev> next;
+            std::vector<std::string> fds;
+            for (const auto& [pid, dir] : pids) {
+                fds.clear();
+                ec.clear();
+                // fd dir unreadable (another user's process): fdinfo may still be readable.
+                fs::directory_iterator fi(dir / "fd", ec);
+                if (ec) {
+                    ec.clear();
+                    fi = fs::directory_iterator(dir / "fdinfo", ec);
+                }
+                for (; !ec && fi != end; fi.increment(ec)) fds.push_back(fi->path().filename().string());
+                for (const auto& fd : fds) {
+                    std::error_code lec;
+                    const fs::path target = fs::read_symlink(dir / "fd" / fd, lec);
+                    if (!lec) {
+                        const std::string t = target.string();
+                        constexpr std::string_view kDri = "/dev/dri/";
+                        if (t.compare(0, kDri.size(), kDri) != 0) continue;
+                        const auto n = nodes_.find(t.substr(kDri.size()));
+                        if (n == nodes_.end() || !eligible[n->second]) continue;
+                    }
+                    if (!read_file(dir / "fdinfo" / fd, buf_)) continue;
+                    const auto info = procfs::parse_drm_fdinfo(buf_);
+                    if (!info) continue;
+                    std::size_t card = cards_.size();
+                    for (std::size_t i = 0; i < cards_.size(); ++i)
+                        if (eligible[i] && cards_[i].bus_id == info->pdev) card = i;
+                    if (card == cards_.size()) continue;
+                    ClientKey key{info->pdev, info->client_id};
+                    if (!seen.insert(key).second) continue;  // shared client: first pid owns it
+                    const auto pv = clients_.find(key);
+                    Agg& a = aggs[{pid, card}];
+                    for (const auto& [e, u] : client_util(*info, pv == clients_.end() ? nullptr : &pv->second, now))
+                        a.util[e] += u;
+                    a.memory += info->memory;
+                    next[std::move(key)] = {now, info->engine_ns, info->cycles, info->total_cycles};
+                }
+            }
+            clients_ = std::move(next);
+
+            std::string comm;
+            for (const auto& [k, a] : aggs) {
+                double util = 0;
+                const std::string* best = nullptr;
+                for (const auto& [e, u] : a.util)
+                    if (u > util) {
+                        util = u;
+                        best = &e;
+                    }
+                util = std::min(util, 1.0);
+                std::string engine;
+                if (best) {
+                    engine = engine_label(*best);
+                } else if (!a.util.empty()) {  // idle: a gfx-like engine, else the first
+                    engine = engine_label(a.util.begin()->first);
+                    for (const auto& [e, u] : a.util)
+                        if (engine_label(e) == "3D") engine = "3D";
+                }
+                if (util < kProcMinUtil && a.memory < kProcMinVram) continue;
+                std::string name = "pid " + std::to_string(k.first);
+                if (read_file(proc_root_ / std::to_string(k.first) / "comm", comm))
+                    if (const auto t = trim(comm); !t.empty()) name = std::string(t);
+                snap.gpu_procs.push_back({k.first, std::move(name), static_cast<int>(k.second), std::move(engine), util,
+                                          a.memory > 0 ? std::optional<uint64_t>(a.memory) : std::nullopt});
+            }
+        } catch (...) {
+            // Allocation failure: keep whatever was filled; never let it escape.
+        }
+    }
+
     // amdgpu sysfs metrics. True when gpu_busy_percent >= kNvmlActiveUtil.
     bool sample_amd(const Card& c, GpuSample& g) {
         bool active = false;
@@ -370,13 +570,17 @@ private:
     std::unique_ptr<Nvml> nvml_;
     bool nvml_absent_ = false;  // a load failed: no NVML for this process
     std::string buf_;  // reused file buffer
+    fs::path proc_root_;
+    std::map<std::string, std::size_t> nodes_;  // DRM node name -> index in cards_
+    std::map<ClientKey, ClientPrev> clients_;   // last fdinfo reading per DRM client
 };
 
 }  // namespace
 
 std::unique_ptr<GpuCollector> make_linux_gpu_collector(std::filesystem::path sys_root, NvmlLoader load_nvml,
-                                                       std::function<double()> now) {
-    return std::make_unique<LinuxGpuCollector>(std::move(sys_root), std::move(load_nvml), std::move(now));
+                                                       std::function<double()> now, std::filesystem::path proc_root) {
+    return std::make_unique<LinuxGpuCollector>(std::move(sys_root), std::move(load_nvml), std::move(now),
+                                               std::move(proc_root));
 }
 
 std::unique_ptr<GpuCollector> GpuCollector::create() { return make_linux_gpu_collector(); }

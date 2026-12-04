@@ -52,11 +52,14 @@ using NvmlLoader = std::function<std::unique_ptr<Nvml>()>;
 // never retried once a load fails), AMD via amdgpu sysfs, Intel listed by name.
 // Suspended cards are listed without metrics and never queried; an idle awake dGPU
 // that can autosuspend is probed only every 30 s (see linux_dgpu_poll). Missing
-// files hide their metrics; never throws. `now` returns
-// monotonic seconds (tests inject a clock); empty -> steady_clock.
+// files hide their metrics; never throws. On include_procs ticks, AMD and Intel processes
+// come from the DRM client stats in proc_root/<pid>/fdinfo/<fd> (NVIDIA stays NVML-only;
+// suspended cards are never read). `now` returns monotonic seconds (tests inject a clock);
+// empty -> steady_clock.
 std::unique_ptr<GpuCollector> make_linux_gpu_collector(std::filesystem::path sys_root = "/sys",
                                                        NvmlLoader load_nvml = &Nvml::load,
-                                                       std::function<double()> now = {});
+                                                       std::function<double()> now = {},
+                                                       std::filesystem::path proc_root = "/proc");
 #endif
 
 #ifdef __APPLE__

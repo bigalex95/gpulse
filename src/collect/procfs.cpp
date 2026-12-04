@@ -435,4 +435,82 @@ std::optional<std::string> pci_ids_lookup(std::string_view pci_ids, uint16_t ven
     return found;
 }
 
+namespace {
+
+// "95940 KiB" -> bytes; no unit = bytes. False on an unknown unit or a non-number.
+bool parse_drm_size(std::string_view v, uint64_t& out) {
+    v = trim(v);
+    const size_t sp = v.find_first_of(" \t");
+    if (!parse_u64(v.substr(0, sp), out)) return false;
+    if (sp == std::string_view::npos) return true;
+    const std::string_view unit = trim(v.substr(sp));
+    uint64_t mul = 0;
+    if (unit == "KiB") mul = 1024ull;
+    else if (unit == "MiB") mul = 1024ull * 1024;
+    else if (unit == "GiB") mul = 1024ull * 1024 * 1024;
+    else return false;
+    out = out > UINT64_MAX / mul ? UINT64_MAX : out * mul;
+    return true;
+}
+
+// Counter value with an optional trailing unit word ("123 ns"); the number only.
+bool parse_drm_count(std::string_view v, uint64_t& out) {
+    v = trim(v);
+    return parse_u64(v.substr(0, v.find_first_of(" \t")), out);
+}
+
+}  // namespace
+
+std::optional<DrmFdinfo> parse_drm_fdinfo(std::string_view text) {
+    DrmFdinfo r;
+    bool have_pdev = false, have_client = false;
+    // Per region: [0] resident, [1] memory, [2] total; each is the last valid value.
+    std::map<std::string, std::array<std::optional<uint64_t>, 3>> regions;
+    for_each_line(text, [&](std::string_view line) {
+        const size_t colon = line.find(':');
+        if (colon == std::string_view::npos) return;
+        const std::string_view key = trim(line.substr(0, colon));
+        const std::string_view val = trim(line.substr(colon + 1));
+        if (!starts_with(key, "drm-")) return;
+        const std::string_view k = key.substr(4);
+        uint64_t n = 0;
+        auto region = [&](std::string_view prefix, size_t slot) {
+            if (!starts_with(k, prefix) || k.size() == prefix.size()) return false;
+            const std::string_view name = k.substr(prefix.size());
+            if (name != "cpu" && parse_drm_size(val, n)) regions[std::string(name)][slot] = n;
+            return true;
+        };
+        if (k == "pdev") {
+            std::string s(val);
+            for (char& c : s)
+                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            r.pdev = std::move(s);
+            have_pdev = !r.pdev.empty();
+        } else if (k == "client-id") {
+            have_client = parse_u64(val, r.client_id);
+        } else if (starts_with(k, "engine-capacity-")) {
+            if (k.size() > 16 && parse_drm_count(val, n)) r.engine_capacity[std::string(k.substr(16))] = n;
+        } else if (starts_with(k, "engine-")) {
+            if (k.size() > 7 && parse_drm_count(val, n)) r.engine_ns[std::string(k.substr(7))] = n;
+        } else if (starts_with(k, "total-cycles-")) {
+            if (k.size() > 13 && parse_drm_count(val, n)) r.total_cycles[std::string(k.substr(13))] = n;
+        } else if (starts_with(k, "cycles-")) {
+            if (k.size() > 7 && parse_drm_count(val, n)) r.cycles[std::string(k.substr(7))] = n;
+        } else {
+            region("resident-", 0) || region("memory-", 1) || region("total-", 2);
+        }
+    });
+    if (!have_pdev || !have_client) return std::nullopt;
+    for (const auto& [name, v] : regions) {
+        uint64_t b = 0;
+        for (const auto& x : v)
+            if (x) {
+                b = *x;
+                break;
+            }
+        r.memory += b;
+    }
+    return r;
+}
+
 }  // namespace gp::procfs

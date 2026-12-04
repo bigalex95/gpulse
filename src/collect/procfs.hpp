@@ -100,4 +100,20 @@ uint64_t parse_uptime(std::string_view text);
 // Device name from pci.ids text (device line within the vendor block), trimmed.
 std::optional<std::string> pci_ids_lookup(std::string_view pci_ids, uint16_t vendor, uint16_t device);
 
+// DRM client stats of one /proc/<pid>/fdinfo/<fd> (kernel drm-usage-stats). Counters are
+// per engine name ("gfx", "rcs", ...); memory is bytes over all regions but "cpu".
+struct DrmFdinfo {
+    std::string pdev;  // lowercase "dddd:bb:dd.f"
+    uint64_t client_id = 0;
+    std::map<std::string, uint64_t> engine_ns, engine_capacity, cycles, total_cycles;
+    uint64_t memory = 0;
+};
+
+// Parses drm-pdev, drm-client-id, drm-engine-<e> (ns), drm-engine-capacity-<e>,
+// drm-cycles-<e>, drm-total-cycles-<e> and memory: per region (not "cpu") drm-resident-<r>,
+// else drm-memory-<r>, else drm-total-<r>, with KiB/MiB/GiB or no unit (bytes). drm-shared-*,
+// drm-purgeable-*, drm-active-* and unknown keys are ignored. nullopt unless both drm-pdev and
+// drm-client-id are present.
+std::optional<DrmFdinfo> parse_drm_fdinfo(std::string_view text);
+
 }  // namespace gp::procfs
